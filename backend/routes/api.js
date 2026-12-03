@@ -34,16 +34,216 @@ router.get('/health', asyncHandler(async (req, res) => {
 }));
 
 router.get('/cajones', asyncHandler(async (req, res) => {
+  const whereInactive = req.query.incluir_inactivos === 'true'
+    ? ''
+    : "WHERE c.estado_registro = 'activo'";
   const [cajones] = await pool.execute(
-    `SELECT c.id_cajon, c.identificador, c.codigo_qr, c.estado_actual,
-            z.tarifa_por_hora
+    `SELECT c.id_cajon, c.id_zona, c.identificador, c.codigo_qr,
+            c.estado_actual, c.estado_registro, z.nombre AS zona, z.tarifa_por_hora,
+            s.id_sesion, v.placas, s.fecha_hora_vencimiento
      FROM cajon c
      INNER JOIN zona z ON z.id_zona = c.id_zona
-     WHERE c.estado_registro = 'activo'
-       AND c.identificador IN ('C-01', 'C-02', 'C-03', 'C-04', 'C-05')
+     LEFT JOIN sesion s
+       ON s.id_sesion = (
+         SELECT s2.id_sesion
+         FROM sesion s2
+         WHERE s2.id_cajon = c.id_cajon AND s2.estado = 'activa'
+         ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
+         LIMIT 1
+       )
+     LEFT JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+     ${whereInactive}
      ORDER BY c.identificador`
   );
   res.json(cajones);
+}));
+
+router.post('/cajones', asyncHandler(async (req, res) => {
+  const { id_zona: zoneId, identificador, codigo_qr: qrCode } = req.body || {};
+  const normalizedIdentifier = typeof identificador === 'string' ? identificador.trim() : '';
+  const normalizedQrCode = typeof qrCode === 'string' ? qrCode.trim() : '';
+
+  if (
+    !isPositiveInteger(zoneId) ||
+    !normalizedIdentifier ||
+    normalizedIdentifier.length > 20 ||
+    !normalizedQrCode ||
+    normalizedQrCode.length > 255
+  ) {
+    return res.status(400).json({
+      error: 'Se requieren id_zona, identificador y codigo_qr válidos.'
+    });
+  }
+
+  const [zones] = await pool.execute('SELECT id_zona FROM zona WHERE id_zona = ?', [Number(zoneId)]);
+  if (zones.length === 0) {
+    return res.status(404).json({ error: 'La zona indicada no existe.' });
+  }
+
+  const [duplicates] = await pool.execute(
+    'SELECT id_cajon FROM cajon WHERE identificador = ? OR codigo_qr = ? LIMIT 1',
+    [normalizedIdentifier, normalizedQrCode]
+  );
+  if (duplicates.length > 0) {
+    return res.status(409).json({ error: 'El identificador o el código QR ya están registrados.' });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      `INSERT INTO cajon
+         (id_zona, identificador, codigo_qr, estado_actual, estado_registro)
+       VALUES (?, ?, ?, 'disponible', 'activo')`,
+      [Number(zoneId), normalizedIdentifier, normalizedQrCode]
+    );
+    res.status(201).json({
+      id_cajon: result.insertId,
+      id_zona: Number(zoneId),
+      identificador: normalizedIdentifier,
+      codigo_qr: normalizedQrCode,
+      estado_actual: 'disponible',
+      estado_registro: 'activo'
+    });
+  } catch (error) {
+    console.error(error);
+    if (error.code === 'ER_DUP_ENTRY') {
+      error.status = 409;
+    }
+    throw error;
+  }
+}));
+
+router.put('/cajones/:id', asyncHandler(async (req, res) => {
+  const stallId = req.params.id;
+  if (!isPositiveInteger(stallId)) {
+    return res.status(400).json({ error: 'El id del cajón debe ser un entero positivo.' });
+  }
+
+  const body = req.body || {};
+  const allowedFields = ['id_zona', 'identificador', 'codigo_qr', 'estado_actual', 'estado_registro'];
+  if (Object.keys(body).some((field) => !allowedFields.includes(field))) {
+    return res.status(400).json({ error: 'La solicitud contiene campos no permitidos.' });
+  }
+
+  const [stalls] = await pool.execute(
+    'SELECT id_cajon FROM cajon WHERE id_cajon = ?',
+    [Number(stallId)]
+  );
+  if (stalls.length === 0) {
+    return res.status(404).json({ error: 'El cajón no existe.' });
+  }
+
+  const changes = {};
+  if (Object.prototype.hasOwnProperty.call(body, 'id_zona')) {
+    if (!isPositiveInteger(body.id_zona)) {
+      return res.status(400).json({ error: 'id_zona debe ser un entero positivo.' });
+    }
+    const [zones] = await pool.execute(
+      'SELECT id_zona FROM zona WHERE id_zona = ?',
+      [Number(body.id_zona)]
+    );
+    if (zones.length === 0) {
+      return res.status(404).json({ error: 'La zona indicada no existe.' });
+    }
+    changes.id_zona = Number(body.id_zona);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'identificador')) {
+    if (typeof body.identificador !== 'string' || !body.identificador.trim() || body.identificador.trim().length > 20) {
+      return res.status(400).json({ error: 'identificador debe tener entre 1 y 20 caracteres.' });
+    }
+    changes.identificador = body.identificador.trim();
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'codigo_qr')) {
+    if (body.codigo_qr !== null &&
+        (typeof body.codigo_qr !== 'string' || !body.codigo_qr.trim() || body.codigo_qr.trim().length > 255)) {
+      return res.status(400).json({ error: 'codigo_qr debe ser null o una cadena de hasta 255 caracteres.' });
+    }
+    changes.codigo_qr = body.codigo_qr === null ? null : body.codigo_qr.trim();
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'estado_actual')) {
+    const validStates = ['disponible', 'activo', 'proximo_a_vencer', 'vencido_sin_pago'];
+    if (!validStates.includes(body.estado_actual)) {
+      return res.status(400).json({ error: 'estado_actual no es válido.' });
+    }
+    changes.estado_actual = body.estado_actual;
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'estado_registro')) {
+    if (!['activo', 'inactivo'].includes(body.estado_registro)) {
+      return res.status(400).json({ error: "estado_registro debe ser 'activo' o 'inactivo'." });
+    }
+    changes.estado_registro = body.estado_registro;
+  }
+
+  const fields = Object.keys(changes);
+  if (fields.length === 0) {
+    return res.status(400).json({ error: 'Indica al menos un campo válido para actualizar.' });
+  }
+
+  const duplicateConditions = [];
+  const duplicateValues = [];
+  if (Object.prototype.hasOwnProperty.call(changes, 'identificador')) {
+    duplicateConditions.push('identificador = ?');
+    duplicateValues.push(changes.identificador);
+  }
+  if (changes.codigo_qr) {
+    duplicateConditions.push('codigo_qr = ?');
+    duplicateValues.push(changes.codigo_qr);
+  }
+  if (duplicateConditions.length > 0) {
+    const [duplicates] = await pool.execute(
+      `SELECT id_cajon FROM cajon
+       WHERE id_cajon <> ? AND (${duplicateConditions.join(' OR ')})
+       LIMIT 1`,
+      [Number(stallId), ...duplicateValues]
+    );
+    if (duplicates.length > 0) {
+      return res.status(409).json({ error: 'El identificador o el código QR ya están registrados.' });
+    }
+  }
+
+  const assignments = fields.map((field) => `${field} = ?`).join(', ');
+  try {
+    await pool.execute(
+      `UPDATE cajon SET ${assignments} WHERE id_cajon = ?`,
+      [...fields.map((field) => changes[field]), Number(stallId)]
+    );
+  } catch (error) {
+    console.error(error);
+    if (error.code === 'ER_DUP_ENTRY') {
+      error.status = 409;
+    }
+    throw error;
+  }
+
+  res.json({ id_cajon: Number(stallId), ...changes });
+}));
+
+router.get('/inspector/sesiones', asyncHandler(async (req, res) => {
+  const [sesiones] = await pool.execute(
+    `SELECT c.id_cajon, c.identificador, c.estado_actual,
+            s.id_sesion, v.placas, v.marca, v.modelo, v.tipo_vehiculo,
+            s.fecha_hora_inicio, s.fecha_hora_vencimiento,
+            TIMESTAMPDIFF(MINUTE, NOW(), s.fecha_hora_vencimiento) AS minutos_restantes,
+            CASE
+              WHEN s.id_sesion IS NULL THEN 'disponible'
+              WHEN s.fecha_hora_vencimiento <= NOW() THEN 'vencido'
+              WHEN TIMESTAMPDIFF(MINUTE, NOW(), s.fecha_hora_vencimiento) <= 10 THEN 'por_vencer'
+              ELSE 'activo'
+            END AS estado_operativo
+     FROM cajon c
+     LEFT JOIN sesion s
+       ON s.id_sesion = (
+         SELECT s2.id_sesion
+         FROM sesion s2
+         WHERE s2.id_cajon = c.id_cajon AND s2.estado = 'activa'
+         ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
+         LIMIT 1
+       )
+     LEFT JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+     WHERE c.estado_registro = 'activo'
+     ORDER BY c.identificador`
+  );
+  res.json(sesiones);
 }));
 
 router.post('/sesiones', asyncHandler(async (req, res) => {
@@ -174,6 +374,7 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     await connection.commit();
     res.status(201).json(createdSession[0]);
   } catch (error) {
+    console.error(error);
     try {
       await connection.rollback();
     } catch (rollbackError) {
@@ -225,29 +426,56 @@ router.post('/incidencias', asyncHandler(async (req, res) => {
   });
 }));
 
-router.get('/reportes', asyncHandler(async (req, res) => {
+const getAdminRecords = asyncHandler(async (req, res) => {
+  const [summaryRows] = await pool.execute(
+    `SELECT
+       (SELECT COALESCE(SUM(monto), 0) FROM pago WHERE estado_transaccion = 'aprobado')
+         AS ingresos_aprobados,
+       (SELECT COUNT(*) FROM sesion WHERE estado = 'activa') AS sesiones_activas,
+       (SELECT COUNT(*) FROM cajon
+        WHERE estado_registro = 'activo' AND estado_actual = 'disponible')
+         AS cajones_disponibles,
+       (SELECT COUNT(*) FROM incidencia) AS total_incidencias`
+  );
+  const summary = summaryRows[0];
   const [sesiones] = await pool.execute(
-    `SELECT s.id_sesion, v.placas, c.identificador AS cajon,
+    `SELECT s.id_sesion, v.placas, c.identificador AS cajon, z.nombre AS zona,
             s.fecha_hora_inicio, s.fecha_hora_vencimiento, s.estado,
-            COALESCE(SUM(CASE WHEN p.estado_transaccion = 'aprobado' THEN p.monto ELSE 0 END), 0)
-              AS monto_pagado
+            p.monto, p.metodo_pago
      FROM sesion s
      INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
      INNER JOIN cajon c ON c.id_cajon = s.id_cajon
-     LEFT JOIN pago p ON p.id_sesion = s.id_sesion
-     GROUP BY s.id_sesion, v.placas, c.identificador,
-              s.fecha_hora_inicio, s.fecha_hora_vencimiento, s.estado
+     INNER JOIN zona z ON z.id_zona = c.id_zona
+     LEFT JOIN pago p
+       ON p.id_pago = (
+         SELECT p2.id_pago
+         FROM pago p2
+         WHERE p2.id_sesion = s.id_sesion AND p2.estado_transaccion = 'aprobado'
+         ORDER BY p2.fecha_hora_pago DESC, p2.id_pago DESC
+         LIMIT 1
+       )
      ORDER BY s.fecha_hora_inicio DESC`
   );
   const [incidencias] = await pool.execute(
-    `SELECT i.id_incidencia, c.identificador AS cajon, i.tipo, i.descripcion,
-            i.fecha_hora, i.estado, u.nombre AS inspector
+    `SELECT i.id_incidencia, c.identificador AS cajon, u.nombre AS inspector,
+            i.tipo, i.descripcion, i.fecha_hora, i.estado
      FROM incidencia i
      INNER JOIN cajon c ON c.id_cajon = i.id_cajon
      INNER JOIN usuario u ON u.id_usuario = i.id_inspector
      ORDER BY i.fecha_hora DESC`
   );
-  res.json({ sesiones, incidencias });
-}));
+  res.json({
+    resumen: {
+      ingresos_aprobados: Number(summary.ingresos_aprobados),
+      sesiones_activas: summary.sesiones_activas,
+      cajones_disponibles: summary.cajones_disponibles,
+      total_incidencias: summary.total_incidencias
+    },
+    sesiones,
+    incidencias
+  });
+});
+
+router.get(['/admin/registros', '/reportes'], getAdminRecords);
 
 module.exports = router;

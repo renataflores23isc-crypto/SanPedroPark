@@ -3,7 +3,7 @@ Sistema digital de gestión de estacionamiento urbano para San Pedro, Coahuila.
 
 ## Backend local
 
-1. Inicia MySQL desde el panel de XAMPP e importa `database/san_pedro_park_(1).sql` en phpMyAdmin.
+1. Inicia MySQL desde el panel de XAMPP e importa `database/san_pedro_park.sql` en phpMyAdmin.
 2. Desde `backend/`, instala dependencias y levanta Express:
 
    ```powershell
