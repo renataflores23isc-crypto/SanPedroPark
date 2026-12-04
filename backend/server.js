@@ -3,6 +3,7 @@ const os = require('os');
 const express = require('express');
 const cors = require('cors');
 const apiRoutes = require('./routes/api');
+const { seedRoleAccounts, closePool } = require('./seedUsers');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -39,11 +40,26 @@ const localIPv4 = Object.values(os.networkInterfaces())
     !networkInterface.internal
   );
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`San Pedro Park API escuchando en http://localhost:${PORT}`);
-  if (localIPv4) {
-    console.log(`Acceso desde la red local: http://${localIPv4.address}:${PORT}`);
-  } else {
-    console.log('No se encontró una dirección IPv4 de red local.');
+async function startServer() {
+  try {
+    await seedRoleAccounts();
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`San Pedro Park API escuchando en http://localhost:${PORT}`);
+      if (localIPv4) {
+        console.log(`Acceso desde la red local: http://${localIPv4.address}:${PORT}`);
+      } else {
+        console.log('No se encontró una dirección IPv4 de red local.');
+      }
+    });
+  } catch (error) {
+    console.error('No se pudo preparar la base de datos para iniciar el servidor:', error);
+    try {
+      await closePool();
+    } catch (closeError) {
+      console.error('No se pudo cerrar el pool de MySQL:', closeError);
+    }
+    process.exitCode = 1;
   }
-});
+}
+
+startServer();

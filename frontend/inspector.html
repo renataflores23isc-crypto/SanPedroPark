@@ -6,15 +6,17 @@
   <meta name="theme-color" content="#111827">
   <title>Inspector | San Pedro Park</title>
   <link rel="stylesheet" href="css/estilosCorregido.css">
+  <script src="js/auth.js"></script>
 </head>
 <body>
   <header class="topbar"><nav class="nav-wrap" aria-label="Navegación principal">
     <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17.5 5 11h14l2 6.5"/><path d="M5 17.5h14v3H5zM7 11l1.5-4h7L18 11"/><circle cx="7.5" cy="17.5" r="1"/><circle cx="16.5" cy="17.5" r="1"/><path d="M12 2.5v3M10.5 4h3"/></svg></span><span>San Pedro <span>Park</span></span></a>
     <div class="nav-links">
       <a href="conductor.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17.5 5 11h14l2 6.5"/><path d="M5 17.5h14v3H5zM7 11l1.5-4h7L18 11"/><circle cx="7.5" cy="17.5" r="1"/><circle cx="16.5" cy="17.5" r="1"/></svg>Conductor</a>
-      <a href="inspector.html" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></svg>Inspector</a>
-      <a href="administrador.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8M8 13h3M8 16h8"/></svg>Administrador</a>
+      <a href="inspector.html" data-auth-role="inspector" aria-current="page" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></svg>Inspector</a>
+      <a href="administrador.html" data-auth-role="administrador" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8M8 13h3M8 16h8"/></svg>Administrador</a>
     </div>
+    <div class="auth-controls" id="auth-controls"></div>
     <div class="system-status" aria-label="Zona Centro: sistema en línea"><span>Zona Centro</span><span aria-hidden="true">•</span><span>En línea</span></div>
   </nav></header>
   <main class="container">

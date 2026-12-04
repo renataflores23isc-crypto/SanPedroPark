@@ -254,7 +254,7 @@ CREATE TABLE incidencia (
 -- DATOS INICIALES
 -- ==========================================
 
--- USUARIO DE PRUEBA: INSPECTOR
+-- CUENTAS DE PRUEBA: INSPECTOR Y ADMINISTRADOR
 
 INSERT INTO usuario (
     nombre,
@@ -265,9 +265,24 @@ INSERT INTO usuario (
 )
 VALUES (
     'Inspector de Prueba',
-    'inspector@sanpedropark.com',
-    'REEMPLAZAR_CON_HASH_GENERADO_EN_BACKEND',
+    'inspector@sanpedropark.mx',
+    'scrypt$1490647e4cf2c01b1364098bb3b8e25d$f0d8dc129b54aa8d44e2d0e0127d13f44618075028d06b2eacc5a8e6caea6aacb048224e575257e9eaa34d302e120f538a42e9dffecf87993337c1af1b7522fe',
     'inspector',
+    'activo'
+);
+
+INSERT INTO usuario (
+    nombre,
+    correo,
+    contrasena_hash,
+    rol,
+    estado
+)
+VALUES (
+    'Administrador de Prueba',
+    'admin@sanpedropark.mx',
+    'scrypt$f30a3e5df4bf3318546bd6bb239becc6$a0836c298bdfa11e53d4866ab2be8c194ac86d631068521cf514137946cc8ae1af431d08244c3f9256015ee3361b09b71c98dfdcb9bc15729ffac1005e2324d0',
+    'administrador',
     'activo'
 );
 

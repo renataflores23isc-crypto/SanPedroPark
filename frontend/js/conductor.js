@@ -389,7 +389,7 @@
     showMessage('Registrando la sesión y el pago…');
 
     try {
-      const session = await api.createSession({
+      const sessionData = {
         identificador: stall.identificador,
         placas: document.getElementById('plates').value.trim(),
         marca: makeModel[0] || '',
@@ -397,7 +397,12 @@
         tipo_vehiculo: document.getElementById('vehicle-type').value,
         horas: durationHours,
         metodo_pago: paymentSelect.value
-      });
+      };
+      const user = window.SanPedroAuth && window.SanPedroAuth.getSession();
+      if (user && window.SanPedroAuth.normalizeRole(user.rol) === 'conductor') {
+        sessionData.id_usuario = user.id;
+      }
+      const session = await api.createSession(sessionData);
       showReceipt(session, paymentSelect.options[paymentSelect.selectedIndex].text, durationHours);
       showMessage('Sesión activada y pago registrado.');
       await loadStalls();

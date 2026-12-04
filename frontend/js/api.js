@@ -37,6 +37,15 @@
   }
 
   window.SanPedroApi = {
+    login: function (data) {
+      return post('/auth/login', data);
+    },
+    registerDriver: function (data) {
+      return post('/auth/registro', data);
+    },
+    logout: function () {
+      return post('/auth/logout', {});
+    },
     getStalls: function (includeInactive) {
       return request(`/cajones${includeInactive ? '?incluir_inactivos=true' : ''}`);
     },

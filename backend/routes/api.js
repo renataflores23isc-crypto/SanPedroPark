@@ -1,7 +1,12 @@
 const express = require('express');
+const crypto = require('crypto');
 const pool = require('../config/db');
+const { hashPassword, verifyPassword } = require('../config/passwords');
 
 const router = express.Router();
+const authCookieName = 'san_pedro_park_auth';
+const authLifetimeSeconds = 8 * 60 * 60;
+const authSigningKey = crypto.randomBytes(32);
 
 const asyncHandler = (handler) => (req, res, next) => {
   Promise.resolve(handler(req, res, next)).catch(next);
@@ -28,12 +33,247 @@ const incidentTypes = {
   obstrucción: 'otro'
 };
 
+function httpError(message, status) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function encodeBase64Url(value) {
+  return Buffer.from(value)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+function decodeBase64Url(value) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  return Buffer.from(base64 + '='.repeat((4 - base64.length % 4) % 4), 'base64').toString('utf8');
+}
+
+function setAuthCookie(req, res, userId, role) {
+  const payload = encodeBase64Url(JSON.stringify({
+    id: Number(userId),
+    rol: role,
+    exp: Date.now() + authLifetimeSeconds * 1000
+  }));
+  const signature = crypto.createHmac('sha256', authSigningKey).update(payload).digest('hex');
+  const secure = req.secure ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${authCookieName}=${payload}.${signature}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${authLifetimeSeconds}${secure}`
+  );
+}
+
+function clearAuthCookie(req, res) {
+  const secure = req.secure ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${authCookieName}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`
+  );
+}
+
+function getAuthenticatedUser(req) {
+  const cookie = String(req.headers.cookie || '')
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${authCookieName}=`));
+  if (!cookie) {
+    return null;
+  }
+
+  const token = cookie.slice(authCookieName.length + 1);
+  const separator = token.lastIndexOf('.');
+  if (separator < 1) {
+    return null;
+  }
+  const payload = token.slice(0, separator);
+  const signatureHex = token.slice(separator + 1);
+  if (!/^[a-f0-9]{64}$/i.test(signatureHex)) {
+    return null;
+  }
+
+  const expectedSignature = crypto.createHmac('sha256', authSigningKey).update(payload).digest();
+  const suppliedSignature = Buffer.from(signatureHex, 'hex');
+  if (!crypto.timingSafeEqual(expectedSignature, suppliedSignature)) {
+    return null;
+  }
+
+  try {
+    const user = JSON.parse(decodeBase64Url(payload));
+    const role = String(user.rol || '').toLowerCase();
+    if (
+      !Number.isInteger(Number(user.id)) ||
+      Number(user.id) < 1 ||
+      !['conductor', 'inspector', 'administrador'].includes(role) ||
+      !Number.isFinite(Number(user.exp)) ||
+      Number(user.exp) <= Date.now()
+    ) {
+      return null;
+    }
+    return { id: Number(user.id), rol: role };
+  } catch (error) {
+    return null;
+  }
+}
+
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Inicia sesión para acceder a este recurso.' });
+    }
+    if (!roles.includes(user.rol)) {
+      return res.status(403).json({ error: 'Tu cuenta no tiene permiso para este recurso.' });
+    }
+    req.authUser = user;
+    next();
+  };
+}
+
+function requireAdminForInactiveStalls(req, res, next) {
+  if (req.query.incluir_inactivos !== 'true') {
+    return next();
+  }
+  return requireRole('administrador')(req, res, next);
+}
+
+router.post('/auth/registro', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const name = typeof body.nombre === 'string' ? body.nombre.trim() : '';
+  const email = typeof body.correo === 'string' ? body.correo.trim().toLowerCase() : '';
+  const password = typeof body.contrasena === 'string' ? body.contrasena : '';
+  const rawPlate = body.placa;
+  const plate = typeof rawPlate === 'string' ? rawPlate.trim().toUpperCase() : '';
+
+  if (
+    !name ||
+    name.length > 100 ||
+    !email ||
+    email.length > 120 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+    password.length < 8 ||
+    password.length > 128 ||
+    (rawPlate !== undefined && rawPlate !== null && typeof rawPlate !== 'string') ||
+    plate.length > 15
+  ) {
+    return res.status(400).json({
+      error: 'Nombre, correo válido y contraseña de 8 a 128 caracteres son obligatorios; la placa es opcional.'
+    });
+  }
+
+  const passwordHash = await hashPassword(password);
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [existingUsers] = await connection.execute(
+      'SELECT id_usuario FROM usuario WHERE correo = ? LIMIT 1 FOR UPDATE',
+      [email]
+    );
+    if (existingUsers.length > 0) {
+      throw httpError('Ya existe una cuenta con ese correo.', 409);
+    }
+
+    if (plate) {
+      const [existingVehicles] = await connection.execute(
+        'SELECT id_vehiculo FROM vehiculo WHERE placas = ? LIMIT 1 FOR UPDATE',
+        [plate]
+      );
+      if (existingVehicles.length > 0) {
+        throw httpError('La placa ya está registrada.', 409);
+      }
+    }
+
+    const [userResult] = await connection.execute(
+      `INSERT INTO usuario (nombre, correo, contrasena_hash, rol, estado)
+       VALUES (?, ?, ?, 'conductor', 'activo')`,
+      [name, email, passwordHash]
+    );
+    if (plate) {
+      await connection.execute(
+        'INSERT INTO vehiculo (id_usuario, placas) VALUES (?, ?)',
+        [userResult.insertId, plate]
+      );
+    }
+    await connection.commit();
+    setAuthCookie(req, res, userResult.insertId, 'conductor');
+    res.status(201).json({
+      id: userResult.insertId,
+      nombre: name,
+      correo: email,
+      rol: 'conductor',
+      placa: plate || null
+    });
+  } catch (error) {
+    console.error(error);
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      console.error('Error al revertir el registro de usuario:', rollbackError);
+    }
+    if (error.code === 'ER_DUP_ENTRY') {
+      error.status = 409;
+      error.message = 'El correo o la placa ya están registrados.';
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+router.post('/auth/login', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const rawIdentifier = typeof body.correo === 'string' && body.correo.trim()
+    ? body.correo
+    : typeof body.usuario === 'string'
+      ? body.usuario
+      : '';
+  const identifier = rawIdentifier.trim().toLowerCase();
+  const password = typeof body.contrasena === 'string' ? body.contrasena : '';
+
+  if (!identifier || !password) {
+    return res.status(400).json({ error: 'Ingresa tu correo y contraseña.' });
+  }
+
+  const [users] = await pool.execute(
+    `SELECT u.id_usuario, u.nombre, u.correo, u.contrasena_hash, u.rol, u.estado,
+            (SELECT v.placas
+             FROM vehiculo v
+             WHERE v.id_usuario = u.id_usuario
+             ORDER BY v.fecha_registro DESC, v.id_vehiculo DESC
+             LIMIT 1) AS placa
+     FROM usuario u
+     WHERE u.correo = ?
+     LIMIT 1`,
+    [identifier]
+  );
+  const user = users[0];
+  if (!user || user.estado !== 'activo' || !(await verifyPassword(password, user.contrasena_hash))) {
+    return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
+  }
+
+  setAuthCookie(req, res, user.id_usuario, user.rol);
+  res.json({
+    id: user.id_usuario,
+    nombre: user.nombre,
+    correo: user.correo,
+    rol: user.rol,
+    placa: user.placa || null
+  });
+}));
+
+router.post('/auth/logout', (req, res) => {
+  clearAuthCookie(req, res);
+  res.json({ ok: true });
+});
+
 router.get('/health', asyncHandler(async (req, res) => {
   await pool.query('SELECT 1');
   res.json({ status: 'ok', database: 'connected' });
 }));
 
-router.get('/cajones', asyncHandler(async (req, res) => {
+router.get('/cajones', requireAdminForInactiveStalls, asyncHandler(async (req, res) => {
   const whereInactive = req.query.incluir_inactivos === 'true'
     ? ''
     : "WHERE c.estado_registro = 'activo'";
@@ -58,7 +298,7 @@ router.get('/cajones', asyncHandler(async (req, res) => {
   res.json(cajones);
 }));
 
-router.post('/cajones', asyncHandler(async (req, res) => {
+router.post('/cajones', requireRole('administrador'), asyncHandler(async (req, res) => {
   const { id_zona: zoneId, identificador, codigo_qr: qrCode } = req.body || {};
   const normalizedIdentifier = typeof identificador === 'string' ? identificador.trim() : '';
   const normalizedQrCode = typeof qrCode === 'string' ? qrCode.trim() : '';
@@ -112,7 +352,7 @@ router.post('/cajones', asyncHandler(async (req, res) => {
   }
 }));
 
-router.put('/cajones/:id', asyncHandler(async (req, res) => {
+router.put('/cajones/:id', requireRole('administrador'), asyncHandler(async (req, res) => {
   const stallId = req.params.id;
   if (!isPositiveInteger(stallId)) {
     return res.status(400).json({ error: 'El id del cajón debe ser un entero positivo.' });
@@ -218,7 +458,7 @@ router.put('/cajones/:id', asyncHandler(async (req, res) => {
   res.json({ id_cajon: Number(stallId), ...changes });
 }));
 
-router.get('/inspector/sesiones', asyncHandler(async (req, res) => {
+router.get('/inspector/sesiones', requireRole('inspector'), asyncHandler(async (req, res) => {
   const [sesiones] = await pool.execute(
     `SELECT c.id_cajon, c.identificador, c.estado_actual,
             s.id_sesion, v.placas, v.marca, v.modelo, v.tipo_vehiculo,
@@ -302,6 +542,28 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
   try {
     await connection.beginTransaction();
 
+    if (rawUserId !== null) {
+      const authenticatedUser = getAuthenticatedUser(req);
+      if (
+        !authenticatedUser ||
+        authenticatedUser.rol !== 'conductor' ||
+        authenticatedUser.id !== Number(rawUserId)
+      ) {
+        throw httpError('La cuenta autenticada no coincide con el id_usuario enviado.', 403);
+      }
+
+      const [users] = await connection.execute(
+        `SELECT id_usuario
+         FROM usuario
+         WHERE id_usuario = ? AND rol = 'conductor' AND estado = 'activo'
+         FOR UPDATE`,
+        [Number(rawUserId)]
+      );
+      if (users.length === 0) {
+        throw httpError('La cuenta de conductor indicada no existe o está inactiva.', 404);
+      }
+    }
+
     const stallColumn = isPositiveInteger(stallLookup) ? 'id_cajon' : 'identificador';
     const [stalls] = await connection.execute(
       `SELECT c.id_cajon, c.estado_actual, z.tarifa_por_hora
@@ -325,13 +587,27 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     }
 
     const [vehicles] = await connection.execute(
-      'SELECT id_vehiculo FROM vehiculo WHERE placas = ? FOR UPDATE',
+      'SELECT id_vehiculo, id_usuario FROM vehiculo WHERE placas = ? FOR UPDATE',
       [normalizedPlates]
     );
     let vehicleId;
 
     if (vehicles.length > 0) {
-      vehicleId = vehicles[0].id_vehiculo;
+      const vehicle = vehicles[0];
+      vehicleId = vehicle.id_vehiculo;
+      if (
+        rawUserId !== null &&
+        vehicle.id_usuario !== null &&
+        Number(vehicle.id_usuario) !== Number(rawUserId)
+      ) {
+        throw httpError('La placa está asociada a otra cuenta.', 409);
+      }
+      if (rawUserId !== null && vehicle.id_usuario === null) {
+        await connection.execute(
+          'UPDATE vehiculo SET id_usuario = ? WHERE id_vehiculo = ?',
+          [Number(rawUserId), vehicleId]
+        );
+      }
     } else {
       const [vehicleResult] = await connection.execute(
         `INSERT INTO vehiculo (id_usuario, placas, marca, modelo, tipo_vehiculo)
@@ -386,7 +662,7 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
   }
 }));
 
-router.post('/incidencias', asyncHandler(async (req, res) => {
+router.post('/incidencias', requireRole('inspector'), asyncHandler(async (req, res) => {
   const {
     id_cajon: rawStallId,
     identificador,
@@ -402,6 +678,9 @@ router.post('/incidencias', asyncHandler(async (req, res) => {
     return res.status(400).json({
       error: 'Se requieren id_cajon o identificador, id_inspector y un tipo de incidencia válido.'
     });
+  }
+  if (Number(inspectorId) !== req.authUser.id) {
+    return res.status(403).json({ error: 'El inspector autenticado no coincide con id_inspector.' });
   }
 
   const stallColumn = isPositiveInteger(stallLookup) ? 'id_cajon' : 'identificador';
@@ -476,6 +755,6 @@ const getAdminRecords = asyncHandler(async (req, res) => {
   });
 });
 
-router.get(['/admin/registros', '/reportes'], getAdminRecords);
+router.get(['/admin/registros', '/reportes'], requireRole('administrador'), getAdminRecords);
 
 module.exports = router;

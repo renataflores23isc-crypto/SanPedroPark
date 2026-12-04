@@ -1,4 +1,9 @@
 (function () {
+  const auth = window.SanPedroAuth;
+  if (!auth || !auth.hasRole('administrador')) {
+    return;
+  }
+
   const api = window.SanPedroApi;
   const message = document.getElementById('admin-message');
   const stallSelect = document.getElementById('qr-stall');

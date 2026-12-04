@@ -69,8 +69,12 @@ a { color: inherit; }
 .nav-links a svg { width: 17px; height: 17px; opacity: .86; }
 .nav-links a:hover { color: var(--text-inverse); background: rgba(255,255,255,.08); }
 .nav-links a[aria-current="page"] { color: var(--text-inverse); background: rgba(16,185,129,.16); border-color: rgba(16,185,129,.35); box-shadow: inset 0 -2px 0 var(--accent-light); }
+.nav-links a[hidden] { display: none !important; }
 .system-status { display: inline-flex; align-items: center; gap: .45rem; color: var(--success-pale); font-size: .74rem; font-weight: 700; white-space: nowrap; }
 .system-status::before { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-light); box-shadow: 0 0 0 4px rgba(16,185,129,.13); content: ""; }
+.auth-controls { display: inline-flex; align-items: center; justify-content: flex-end; gap: .55rem; }
+.auth-user-name { max-width: 150px; overflow: hidden; color: var(--text-inverse); font-size: .82rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.auth-open-button, .auth-logout-button { min-height: 38px; padding: .5rem .75rem; border-radius: 9px; font-size: .78rem; white-space: nowrap; }
 
 .container { width: min(100% - 2.5rem, 1120px); margin: 2.2rem auto 3rem; animation: fadeIn .25s ease both; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
@@ -158,6 +162,20 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 185, 129, .7
 .qr-camera-frame.camera-ready .qr-camera-placeholder { display: none; }
 .qr-camera-frame::before { position: absolute; z-index: 3; top: 12%; left: 12%; right: 12%; height: 2px; background: var(--accent-light); box-shadow: 0 0 14px rgba(16,185,129,.9); content: ""; animation: qr-scan-line 2.4s ease-in-out infinite; }
 .qr-camera-frame::after { position: absolute; z-index: 2; inset: 12%; border: 2px solid var(--accent-light); border-radius: 12px; box-shadow: 0 0 0 999px rgba(17,24,39,.24), inset 0 0 18px rgba(16,185,129,.12); content: ""; pointer-events: none; }
+.auth-modal { position: fixed; z-index: 11000; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgba(17,24,39,.68); backdrop-filter: blur(5px); }
+.auth-modal[hidden] { display: none; }
+.auth-modal-open { overflow: hidden; }
+.auth-dialog { width: min(100%, 480px); max-height: calc(100vh - 2rem); overflow-y: auto; padding: 1.35rem; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 70px rgba(17,24,39,.28); }
+.auth-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.auth-dialog-heading h2 { margin: 0; color: var(--primary); font-size: 1.3rem; font-weight: 800; letter-spacing: -.025em; }
+.auth-dialog-heading + p { margin: .45rem 0 1rem; }
+.auth-close { width: 40px; min-height: 40px; padding: .35rem; font-size: 1.45rem; line-height: 1; }
+.auth-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-bottom: 1rem; }
+.auth-tabs button { min-height: 42px; padding: .5rem .65rem; border: 1px solid var(--border); background: var(--surface-soft); box-shadow: none; color: var(--neutral-text); font-size: .78rem; }
+.auth-tabs button[aria-selected="true"] { border-color: var(--accent); background: var(--accent); color: var(--text-inverse); }
+.auth-form { display: grid; gap: .85rem; }
+.auth-form[hidden] { display: none; }
+.auth-message { min-height: 1.25rem; margin: 0; color: var(--danger-dark); font-size: .82rem; }
 .qr-scanner-status { min-height: 1.5rem; margin: .65rem 0; color: var(--text-muted); font-size: .82rem; }
 .qr-scanner-status.is-error { color: var(--danger-dark); }
 .qr-scanner-divider { display: flex; align-items: center; gap: .7rem; margin: .6rem 0 .85rem; color: var(--text-muted); font-size: .73rem; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
@@ -332,6 +350,7 @@ tbody tr:last-child td { border-bottom: 0; }
   .nav-links { width: 100%; }
   .nav-links a { padding: .48rem .58rem; font-size: .85rem; }
   .system-status { align-self: flex-start; }
+  .auth-controls { align-self: flex-start; flex-wrap: wrap; justify-content: flex-start; }
   .container { width: min(100% - 1.5rem, 1120px); margin-top: 1.5rem; }
   .layout { grid-template-columns: 1fr; }
   .metrics { gap: .7rem; }

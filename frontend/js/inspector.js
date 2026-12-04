@@ -1,4 +1,10 @@
 (function () {
+  const auth = window.SanPedroAuth;
+  const inspector = auth && auth.getSession();
+  if (!inspector || !auth.hasRole('inspector')) {
+    return;
+  }
+
   const api = window.SanPedroApi;
   const stallGrid = document.getElementById('stall-grid');
   const incidentStall = document.getElementById('incident-stall');
@@ -150,7 +156,7 @@
     try {
       const incident = await api.createIncident({
         id_cajon: stallId,
-        id_inspector: 1,
+        id_inspector: inspector.id,
         tipo: incidentTypes[selectedType],
         descripcion: document.getElementById('incident-notes').value.trim() || null
       });
