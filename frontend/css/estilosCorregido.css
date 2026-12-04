@@ -152,6 +152,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 185, 129, .7
 .qr-scanner-close { width: 40px; min-height: 40px; padding: .35rem; border: 1px solid var(--border); background: var(--surface-soft); box-shadow: none; color: var(--primary); font-size: 1.5rem; line-height: 1; }
 .qr-scanner-close:hover { background: var(--neutral-soft); box-shadow: none; }
 .qr-camera-frame { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border: 1px solid var(--primary-soft); border-radius: 14px; background: var(--primary); isolation: isolate; }
+.qr-camera-frame #qr-reader { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .qr-camera-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .qr-camera-placeholder { position: absolute; z-index: 1; inset: 0; display: grid; place-items: center; padding: 1.5rem; color: var(--text-inverse); font-size: .9rem; font-weight: 650; text-align: center; }
 .qr-camera-frame.camera-ready .qr-camera-placeholder { display: none; }

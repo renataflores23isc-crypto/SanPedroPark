@@ -10,6 +10,7 @@ const frontendPath = path.resolve(__dirname, '..', 'frontend');
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', apiRoutes);
 app.get('/', (req, res) => {
   res.sendFile(path.join(frontendPath, 'conductorCorreccion.html'));
 });
@@ -19,8 +20,7 @@ app.get('/conductor.html', (req, res) => {
 app.get('/administrador.html', (req, res) => {
   res.sendFile(path.join(frontendPath, 'administradorCorreccion.html'));
 });
-app.use('/api', apiRoutes);
-app.use(express.static(frontendPath));
+app.use('/', express.static(frontendPath));
 app.use((error, req, res, next) => {
   console.error('Error en la solicitud:', error);
   if (res.headersSent) {
