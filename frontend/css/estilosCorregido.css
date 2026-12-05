@@ -162,18 +162,25 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 185, 129, .7
 .qr-camera-frame.camera-ready .qr-camera-placeholder { display: none; }
 .qr-camera-frame::before { position: absolute; z-index: 3; top: 12%; left: 12%; right: 12%; height: 2px; background: var(--accent-light); box-shadow: 0 0 14px rgba(16,185,129,.9); content: ""; animation: qr-scan-line 2.4s ease-in-out infinite; }
 .qr-camera-frame::after { position: absolute; z-index: 2; inset: 12%; border: 2px solid var(--accent-light); border-radius: 12px; box-shadow: 0 0 0 999px rgba(17,24,39,.24), inset 0 0 18px rgba(16,185,129,.12); content: ""; pointer-events: none; }
-.auth-modal { position: fixed; z-index: 11000; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgba(17,24,39,.68); backdrop-filter: blur(5px); }
+.auth-modal { position: fixed; z-index: 11000; inset: 0; display: grid; place-items: center; padding: .65rem; background: rgba(17,24,39,.72); backdrop-filter: blur(7px); }
 .auth-modal[hidden] { display: none; }
 .auth-modal-open { overflow: hidden; }
-.auth-dialog { width: min(100%, 480px); max-height: calc(100vh - 2rem); overflow-y: auto; padding: 1.35rem; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 70px rgba(17,24,39,.28); }
+.auth-dialog { width: min(100%, 440px); max-height: min(calc(100vh - 1.3rem), 620px); max-height: min(calc(100dvh - 1.3rem), 620px); overflow-y: auto; padding: clamp(.9rem, 2.5vw, 1.2rem); border: 1px solid var(--border); border-radius: 20px; background: var(--surface); box-shadow: 0 28px 80px rgba(17,24,39,.36); }
 .auth-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .auth-dialog-heading h2 { margin: 0; color: var(--primary); font-size: 1.3rem; font-weight: 800; letter-spacing: -.025em; }
-.auth-dialog-heading + p { margin: .45rem 0 1rem; }
+.auth-dialog-heading .eyebrow { margin-bottom: .18rem; color: var(--accent-hover-border); font-size: .7rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+.auth-dialog-heading + p { margin: .35rem 0 .75rem; }
 .auth-close { width: 40px; min-height: 40px; padding: .35rem; font-size: 1.45rem; line-height: 1; }
-.auth-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-bottom: 1rem; }
-.auth-tabs button { min-height: 42px; padding: .5rem .65rem; border: 1px solid var(--border); background: var(--surface-soft); box-shadow: none; color: var(--neutral-text); font-size: .78rem; }
+.auth-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; margin-bottom: .75rem; }
+.auth-tabs button { min-height: 40px; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); box-shadow: none; color: var(--neutral-text); font-size: .78rem; }
 .auth-tabs button[aria-selected="true"] { border-color: var(--accent); background: var(--accent); color: var(--text-inverse); }
-.auth-form { display: grid; gap: .85rem; }
+.auth-form { display: grid; gap: .65rem; }
+.auth-form .field { gap: .32rem; }
+.auth-password-control { position: relative; }
+.auth-password-control input { padding-right: 5.2rem; }
+.auth-password-toggle { position: absolute; top: 50%; right: .55rem; min-height: 32px; padding: .3rem .5rem; transform: translateY(-50%); border: 0; background: transparent; box-shadow: none; color: var(--primary); font-size: .75rem; font-weight: 750; }
+.auth-password-toggle:hover, .auth-password-toggle:active { transform: translateY(-50%); background: var(--accent-soft); box-shadow: none; }
+.auth-form > button[type="submit"] { min-height: 44px; margin-top: -.1rem; }
 .auth-form[hidden] { display: none; }
 .auth-message { min-height: 1.25rem; margin: 0; color: var(--danger-dark); font-size: .82rem; }
 .qr-scanner-status { min-height: 1.5rem; margin: .65rem 0; color: var(--text-muted); font-size: .82rem; }
@@ -218,6 +225,34 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgba(16, 185, 129, .7
 .ticket-progress { height: 8px; overflow: hidden; border-radius: 99px; background: var(--success-pale); }
 .ticket-progress span { display: block; width: 68%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-light)); }
 .ticket-caption { margin: .45rem 0 1rem; color: var(--text-muted); font-size: .75rem; }
+
+.saved-vehicle-field { padding: .85rem; border: 1px solid var(--accent-border); border-radius: 12px; background: var(--accent-soft); }
+.saved-vehicle-field[hidden] { display: none; }
+.recent-sessions { margin-top: 1rem; }
+.recent-sessions[hidden] { display: none; }
+.recent-sessions .card-heading { margin-bottom: .8rem; }
+.recent-sessions-message { margin: 0 0 .75rem; }
+.recent-sessions-list { display: grid; gap: .75rem; }
+.recent-session { padding: .9rem; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-soft); }
+.recent-session-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.recent-session-heading h3 { margin: 0; color: var(--primary); font-size: .95rem; }
+.recent-session-status { flex: 0 0 auto; padding: .25rem .55rem; border-radius: 999px; background: var(--neutral-soft); color: var(--neutral-text); font-size: .7rem; font-weight: 750; text-transform: capitalize; }
+.recent-session-status.is-active { background: var(--success-soft); color: var(--success-dark); }
+.recent-session-vehicle, .recent-session-dates { margin: .35rem 0; color: var(--text-muted); font-size: .8rem; }
+.recent-session-payments-title { display: block; margin-top: .65rem; color: var(--primary); font-size: .78rem; }
+.recent-session-payments { display: grid; gap: .25rem; margin: .35rem 0 .75rem; padding-left: 1.1rem; color: var(--text-muted); font-size: .78rem; }
+.recent-session-extend { min-height: 38px; padding: .5rem .75rem; font-size: .78rem; }
+.recent-session-message { margin: .45rem 0 0; font-size: .78rem; }
+
+.extension-confirmation { display: grid; gap: .4rem; margin-top: .75rem; padding: .85rem; border: 1px solid var(--accent-border); border-radius: 12px; background: var(--accent-soft); color: var(--neutral-text); font-size: .82rem; }
+.extension-confirmation > p { margin: 0; }
+.extension-confirmation-cost { color: var(--success-dark); font-size: .95rem; font-weight: 800; }
+.extension-confirmation-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
+.extension-confirmation-actions button { min-height: 38px; padding: .5rem .75rem; font-size: .78rem; }
+.extension-confirmation-actions button.secondary { background: var(--primary); }
+.extension-confirmation-message { margin: .2rem 0 0; color: var(--danger-dark); font-size: .78rem; }
+
+
 
 /* === 05. MÓDULO INSPECTOR === */
 .status-legend { display: flex; flex-wrap: wrap; gap: .55rem 1rem; margin: .25rem 0 1rem; }
@@ -337,6 +372,9 @@ tbody tr:last-child td { border-bottom: 0; }
 #qr-output { min-height: 176px; display: grid; place-items: center; padding: .55rem; border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--surface-soft); }
 #qr-output canvas, #qr-output img { max-width: 100%; height: auto; }
 #qr-caption { margin: .6rem 0 0; color: var(--primary); font-size: 1rem; font-weight: 850; letter-spacing: .04em; text-align: center; }
+.qr-print-button { min-height: 38px; margin-top: .65rem; padding: .5rem .8rem; font-size: .78rem; }
+.qr-table-action { min-height: 36px; padding: .45rem .65rem; font-size: .75rem; white-space: nowrap; }
+.qr-stall-table-wrap { margin-top: 1rem; }
 .qr-guide { margin-top: .9rem; padding-top: .8rem; border-top: 1px dashed var(--border-strong); text-align: left; }
 .qr-guide h3 { margin: 0 0 .45rem; color: var(--primary); font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; }
 .qr-guide ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: .45rem; margin: 0; padding: 0; list-style: none; }
@@ -386,6 +424,7 @@ tbody tr:last-child td { border-bottom: 0; }
   body * { visibility: hidden !important; }
   .container .layout, .container .stack, .container .card { overflow: visible !important; position: static !important; }
   .qr-credential, .qr-credential * { visibility: visible !important; }
+  .qr-print-button { display: none !important; }
   .qr-credential {
     position: fixed;
     z-index: 9999;

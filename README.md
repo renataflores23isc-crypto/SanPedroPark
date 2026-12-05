@@ -1,29 +1,78 @@
-# SanPedroPark
-Sistema digital de gestión de estacionamiento urbano para San Pedro, Coahuila.
+# San Pedro Park
 
-## Backend local
+Sistema web para administrar cajones de estacionamiento, sesiones y pagos demostrativos en San Pedro, Coahuila. El backend usa Node.js, Express y MySQL; las vistas son HTML, CSS y JavaScript.
 
-1. Inicia MySQL desde el panel de XAMPP e importa `database/san_pedro_park.sql` en phpMyAdmin.
-2. Desde `backend/`, instala dependencias y levanta Express:
+## Requisitos
+
+- Node.js y npm.
+- XAMPP con MySQL y phpMyAdmin, o una instancia MySQL compatible.
+
+## Instalación local
+
+1. Inicia MySQL en XAMPP. En phpMyAdmin importa `database/san_pedro_park.sql` para crear el esquema y los datos iniciales.
+2. Crea la configuración local del backend y revisa el puerto de MySQL:
 
    ```powershell
    cd backend
+   Copy-Item .env.example .env
+   ```
+
+   Edita `backend/.env` si tu configuración no usa `localhost`, el puerto `3307`, el usuario `root` o la base `san_pedro_park`. No subas `.env` al repositorio.
+3. Instala dependencias e inicia el servidor:
+
+   ```powershell
    npm install
    npm start
    ```
 
-   La configuración local de `backend/.env` usa `localhost`, el usuario `root` y la base `san_pedro_park`.
-3. Abre `http://localhost:3000/` o prueba `http://localhost:3000/api/health`.
+4. Abre `http://localhost:3000/`. Para comprobar API y base de datos, visita `http://localhost:3000/api/health`; debe responder con estado `ok`.
 
-La API también expone `GET /api/cajones`, `POST /api/sesiones`, `POST /api/incidencias` y `GET /api/reportes`.
+Si el puerto 3000 está ocupado, configura otro en `backend/.env` (por ejemplo `PORT=3001`) y usa ese puerto en la dirección.
 
-El acceso se realiza con `POST /api/auth/login` (`correo`, `contrasena`) y el registro opcional de conductores con `POST /api/auth/registro` (`nombre`, `correo`, `contrasena`, `placa` opcional). La contraseña se almacena como hash scrypt; la placa se guarda en `vehiculo`, ya que `usuario` solo contiene correo. El registro público crea únicamente cuentas con rol `conductor`; las cuentas de Inspector y Administrador deben existir previamente en `usuario`. El login entrega una cookie firmada `HttpOnly` de ocho horas para proteger los endpoints por rol; en desarrollo, las cookies se invalidan al reiniciar el servidor.
+## HTTPS local para usar la cámara del teléfono
 
-El SQL incluye estas cuentas de demostración y `backend/server.js` también las crea al iniciar si faltan en MySQL:
+Para escanear QR desde otro dispositivo de la red, crea un certificado de desarrollo para la IPv4 de esta computadora. En PowerShell, desde la raíz del repositorio, reemplaza la IP de ejemplo por la IPv4 indicada por `ipconfig`:
+
+```powershell
+.\backend\generate-local-cert.ps1 -IpAddress 192.168.0.12
+```
+
+El certificado y las claves se guardan fuera del repositorio en `Documents\Codex\SanPedroPark-certs`. Inicia el backend con HTTPS desde la carpeta `backend`:
+
+```powershell
+$certDir = Join-Path $env:USERPROFILE 'Documents\Codex\SanPedroPark-certs'
+$env:TLS_CERT_PATH = Join-Path $certDir 'local-cert.pem'
+$env:TLS_KEY_PATH = Join-Path $certDir 'local-key.pem'
+npm start
+```
+
+En el celular abre `https://IP_DE_LA_COMPUTADORA:3000`. El teléfono y la computadora deben estar en la misma red Wi-Fi. Instala en el teléfono únicamente `rootCA.pem` de la carpeta del certificado y habilita la confianza SSL/TLS en los ajustes del dispositivo. Nunca compartas `rootCA-key.pem` ni `local-key.pem`. El servidor permanece en HTTP si no defines las variables TLS.
+
+## Vistas
+
+- `/` y `/conductor.html`: registro de conductor, selección de cajón, escáner QR, pago demostrativo, extensión e historial.
+- `/inspector.html`: ocupación de cajones e incidencias.
+- `/administrador.html`: administración de cajones, QR, sesiones, incidencias y reportes.
+
+## Cuentas de prueba
+
+El servidor crea estas cuentas si todavía no existen en la base de datos:
 
 | Rol | Correo | Contraseña |
 | --- | --- | --- |
 | Inspector | `inspector@sanpedropark.mx` | `Inspector123!` |
 | Administrador | `admin@sanpedropark.mx` | `Admin123!` |
 
-Son credenciales locales de prueba; cámbialas antes de desplegar el sistema.
+Los conductores pueden registrarse desde el formulario de acceso. Las cuentas de prueba son solo para desarrollo; cámbialas antes de cualquier despliegue.
+
+## Estructura del proyecto
+
+```text
+backend/       API Express, configuración MySQL, autenticación y mantenimiento
+database/      Esquema y datos iniciales de MySQL
+docs/          Documentación adicional
+frontend/      Vistas HTML, estilos y scripts del cliente
+index.html     Redirección para abrir la vista de conductor
+```
+
+Los pagos son simulados y no procesan transacciones reales.

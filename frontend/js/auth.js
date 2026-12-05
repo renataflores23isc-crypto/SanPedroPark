@@ -1,6 +1,5 @@
 (function () {
   const storageKey = 'sanPedroParkUser';
-  const promptRoleKey = 'sanPedroParkRequiredRole';
   const validRoles = ['conductor', 'inspector', 'administrador'];
 
   function normalizeRole(role) {
@@ -43,15 +42,14 @@
   if (pathname.endsWith('/inspector.html')) {
     requiredPageRole = 'inspector';
   } else if (
-    pathname.endsWith('/administrador.html') ||
-    pathname.endsWith('/administradorcorreccion.html')
+    pathname.endsWith('/administrador.html')
   ) {
     requiredPageRole = 'administrador';
   }
 
   if (requiredPageRole && (!currentUser || currentUser.rol !== requiredPageRole)) {
-    sessionStorage.setItem(promptRoleKey, requiredPageRole);
-    window.location.replace('/conductorCorreccion.html');
+    sessionStorage.setItem('sanPedroParkLoginRequired', 'true');
+    window.location.replace('/conductor.html');
     return;
   }
 
@@ -90,20 +88,15 @@
           </div>
           <form id="auth-login-form" class="auth-form">
             <div class="field">
-              <label for="auth-login-role">Tipo de cuenta</label>
-              <select id="auth-login-role" name="rol" required>
-                <option value="conductor">Conductor</option>
-                <option value="inspector">Inspector</option>
-                <option value="administrador">Administrador</option>
-              </select>
-            </div>
-            <div class="field">
               <label for="auth-login-email">Correo</label>
               <input id="auth-login-email" name="correo" type="email" autocomplete="username" maxlength="120" required>
             </div>
             <div class="field">
               <label for="auth-login-password">Contraseña</label>
-              <input id="auth-login-password" name="contrasena" type="password" autocomplete="current-password" required>
+              <div class="auth-password-control">
+                <input id="auth-login-password" name="contrasena" type="password" autocomplete="current-password" required>
+                <button type="button" class="auth-password-toggle" data-password-toggle="auth-login-password" aria-label="Mostrar contraseña" aria-pressed="false">Mostrar</button>
+              </div>
             </div>
             <p class="auth-message" id="auth-login-message" role="status" aria-live="polite"></p>
             <button type="submit">Iniciar sesión</button>
@@ -119,7 +112,10 @@
             </div>
             <div class="field">
               <label for="auth-register-password">Contraseña (mínimo 8 caracteres)</label>
-              <input id="auth-register-password" name="contrasena" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+              <div class="auth-password-control">
+                <input id="auth-register-password" name="contrasena" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+                <button type="button" class="auth-password-toggle" data-password-toggle="auth-register-password" aria-label="Mostrar contraseña" aria-pressed="false">Mostrar</button>
+              </div>
             </div>
             <div class="field">
               <label for="auth-register-plate">Placa (opcional)</label>
@@ -135,7 +131,6 @@
     const modal = document.getElementById('auth-modal');
     const loginForm = document.getElementById('auth-login-form');
     const registerForm = document.getElementById('auth-register-form');
-    const loginRole = document.getElementById('auth-login-role');
     const loginMessage = document.getElementById('auth-login-message');
     const registerMessage = document.getElementById('auth-register-message');
     const loginTab = document.getElementById('auth-login-tab');
@@ -167,7 +162,7 @@
             currentUser = null;
             renderNavigation();
             if (requiredPageRole) {
-              window.location.replace('/conductorCorreccion.html');
+              window.location.replace('/conductor.html');
             }
           }
         });
@@ -182,6 +177,7 @@
         });
         controls.appendChild(openButton);
       }
+      window.dispatchEvent(new CustomEvent('sanpedropark:auth-change', { detail: currentUser }));
     }
 
     function fillDriverPlate() {
@@ -206,10 +202,9 @@
       (showLogin ? loginMessage : registerMessage).textContent = '';
     }
 
-    function openModal(role) {
+    function openModal() {
       lastFocusedElement = document.activeElement;
       switchTab('login');
-      loginRole.value = role ? normalizeRole(role) : 'conductor';
       modal.hidden = false;
       document.body.classList.add('auth-modal-open');
       document.getElementById('auth-login-email').focus();
@@ -242,6 +237,17 @@
     registerTab.addEventListener('click', function () {
       switchTab('register');
     });
+    document.querySelectorAll('[data-password-toggle]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        const input = document.getElementById(button.dataset.passwordToggle);
+        const showPassword = input.type === 'password';
+        input.type = showPassword ? 'text' : 'password';
+        button.textContent = showPassword ? 'Ocultar' : 'Mostrar';
+        button.setAttribute('aria-label', showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña');
+        button.setAttribute('aria-pressed', String(showPassword));
+      });
+    });
+
     document.getElementById('auth-close').addEventListener('click', closeModal);
     modal.addEventListener('click', function (event) {
       if (event.target === modal) {
@@ -264,18 +270,19 @@
           correo: document.getElementById('auth-login-email').value.trim(),
           contrasena: document.getElementById('auth-login-password').value
         });
-        const selectedRole = normalizeRole(loginRole.value);
-        if (normalizeRole(user.rol) !== selectedRole) {
-          loginMessage.textContent = 'Las credenciales no corresponden al tipo de cuenta seleccionado.';
-          return;
+        const role = normalizeRole(user && user.rol);
+        if (!validRoles.includes(role)) {
+          throw new Error('La cuenta devolvió un tipo de usuario no válido.');
         }
 
-        saveUser(user);
+        saveUser({ ...user, rol: role });
         closeModal();
-        if (currentUser.rol === 'inspector') {
+        if (role === 'inspector') {
           window.location.assign('/inspector.html');
-        } else if (currentUser.rol === 'administrador') {
+        } else if (role === 'administrador') {
           window.location.assign('/administrador.html');
+        } else {
+          window.location.assign('/conductor.html');
         }
       } catch (error) {
         loginMessage.textContent = error.message;
@@ -309,10 +316,10 @@
     renderNavigation();
     fillDriverPlate();
 
-    const requiredRole = sessionStorage.getItem(promptRoleKey);
-    if (requiredRole) {
-      sessionStorage.removeItem(promptRoleKey);
-      openModal(requiredRole);
+    const loginRequired = sessionStorage.getItem('sanPedroParkLoginRequired');
+    if (loginRequired) {
+      sessionStorage.removeItem('sanPedroParkLoginRequired');
+      openModal();
     }
   }
 

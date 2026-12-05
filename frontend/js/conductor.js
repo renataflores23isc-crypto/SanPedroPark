@@ -6,6 +6,11 @@
   const receipt = document.getElementById('receipt');
   const hoursSelect = document.getElementById('hours');
   const extraHours = document.getElementById('extra-hours');
+  const savedVehicleField = document.getElementById('saved-vehicle-field');
+  const savedVehicleSelect = document.getElementById('saved-vehicle-select');
+  const recentSessions = document.getElementById('recent-sessions');
+  const recentSessionsMessage = document.getElementById('recent-sessions-message');
+  const recentSessionsList = document.getElementById('recent-sessions-list');
   const qrPanel = document.getElementById('qr-scanner-panel');
   const qrInput = document.getElementById('qr-code-input');
   const qrStatus = document.getElementById('qr-camera-status');
@@ -13,11 +18,20 @@
   const qrReaderContainer = document.getElementById('qr-reader');
   const submitButton = form.querySelector('[type="submit"]');
   let stalls = [];
-  let qrReader = null;
-  let cameraStartPromise = null;
+  let cameraStream = null;
+  let scanCanvas = null;
+  let scanContext = null;
+  let scanAnimationFrame = null;
+  let scanStartedAt = 0;
+  let lastFrameScanAt = 0;
   let scannerOpen = false;
   let scanHandled = false;
+  let scanHintShown = false;
   let countdownTimer = null;
+  let savedVehicles = [];
+  let activeSessionId = null;
+  let activePaymentLabel = '';
+  let activeSessionCanExtend = false;
 
   function formatCurrency(amount) {
     return new Intl.NumberFormat('es-MX', {
@@ -132,84 +146,96 @@
   function findStallByQrValue(rawValue) {
     const candidates = normalizeQrValue(rawValue);
     return stalls.find(function (availableStall) {
-      return candidates.indexOf(availableStall.identificador.toUpperCase()) !== -1 ||
-        candidates.indexOf(String(availableStall.codigo_qr || '').toUpperCase()) !== -1;
+      return candidates.indexOf(String(availableStall.identificador || '').trim().toUpperCase()) !== -1 ||
+        candidates.indexOf(String(availableStall.codigo_qr || '').trim().toUpperCase()) !== -1;
     }) || null;
   }
 
   async function stopCamera() {
-    const pendingStart = cameraStartPromise;
-    if (pendingStart) {
-      try {
-        await pendingStart;
-      } catch (error) {
-        // startCamera reports camera startup errors to the user.
-      }
+    if (scanAnimationFrame !== null) {
+      window.cancelAnimationFrame(scanAnimationFrame);
+      scanAnimationFrame = null;
     }
-
-    const reader = qrReader;
-    const videos = Array.from(qrReaderContainer.querySelectorAll('video'));
-    const videoStreams = videos.map(function (video) {
-      return video.srcObject;
-    });
-    let shutdownError = null;
-
-    try {
-      if (reader && reader.isScanning) {
-        await reader.stop();
-      }
-    } catch (error) {
-      shutdownError = error;
+    if (cameraStream) {
+      cameraStream.getTracks().forEach(function (track) {
+        track.stop();
+      });
+      cameraStream = null;
     }
-
-    try {
-      if (reader) {
-        await reader.clear();
-      }
-    } catch (error) {
-      shutdownError = shutdownError || error;
-    }
-
-    videos.forEach(function (video, index) {
-      const stream = video.srcObject || videoStreams[index];
-      if (stream && typeof stream.getTracks === 'function') {
-        stream.getTracks().forEach(function (track) {
-          track.stop();
-        });
-      }
-      video.srcObject = null;
-    });
-
-    Array.from(qrReaderContainer.querySelectorAll('video')).forEach(function (video) {
-      const stream = video.srcObject;
-      if (stream && typeof stream.getTracks === 'function') {
-        stream.getTracks().forEach(function (track) {
-          track.stop();
-        });
-      }
-      video.srcObject = null;
-    });
-
-    if (reader) {
-      if (qrReader === reader) {
-        qrReader = null;
-      }
-      qrReaderContainer.replaceChildren();
-    }
-
+    qrReaderContainer.pause();
+    qrReaderContainer.srcObject = null;
+    scanCanvas = null;
+    scanContext = null;
     cameraFrame.classList.remove('camera-ready');
-    if (shutdownError) {
-      throw shutdownError;
+  }
+
+  function scanQrFrame(timestamp) {
+    if (!scannerOpen || scanHandled || !cameraStream) {
+      return;
     }
+    if (timestamp - lastFrameScanAt < 180) {
+      scanAnimationFrame = window.requestAnimationFrame(scanQrFrame);
+      return;
+    }
+    lastFrameScanAt = timestamp;
+
+    if (qrReaderContainer.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        qrReaderContainer.videoWidth > 0 && qrReaderContainer.videoHeight > 0) {
+      const scale = Math.min(1, 960 / qrReaderContainer.videoWidth);
+      const width = Math.round(qrReaderContainer.videoWidth * scale);
+      const height = Math.round(qrReaderContainer.videoHeight * scale);
+      if (!scanCanvas) {
+        scanCanvas = document.createElement('canvas');
+        scanContext = scanCanvas.getContext('2d', { willReadFrequently: true });
+      }
+      if (scanCanvas.width !== width || scanCanvas.height !== height) {
+        scanCanvas.width = width;
+        scanCanvas.height = height;
+      }
+
+      try {
+        scanContext.drawImage(qrReaderContainer, 0, 0, width, height);
+        const frame = scanContext.getImageData(0, 0, width, height);
+        const result = window.jsQR(frame.data, frame.width, frame.height, {
+          inversionAttempts: 'attemptBoth'
+        });
+        if (result && result.data) {
+          scanHandled = true;
+          scanAnimationFrame = null;
+          useQrValue(result.data, true).catch(function (error) {
+            console.error('No se pudo procesar el código QR.', error);
+            qrStatus.textContent = 'El QR se detectó, pero no se pudo procesar.';
+            qrStatus.classList.add('is-error');
+          });
+          return;
+        }
+      } catch (error) {
+        console.error('Falló el análisis del fotograma de cámara.', error);
+        qrStatus.textContent = 'La cámara está activa, pero el navegador no pudo analizar la imagen.';
+        qrStatus.classList.add('is-error');
+        stopCamera();
+        return;
+      }
+    }
+
+    if (!scanHintShown && Date.now() - scanStartedAt > 7000) {
+      qrStatus.textContent = 'Sigo buscando el QR: acércalo, evita reflejos y mantenlo dentro del marco.';
+      scanHintShown = true;
+    }
+    scanAnimationFrame = window.requestAnimationFrame(scanQrFrame);
   }
 
   async function useQrValue(rawValue, fromCamera) {
     if (fromCamera) {
+      qrInput.value = String(rawValue || '').trim();
+      qrStatus.textContent = `QR leído: ${qrInput.value}. Verificando cajón…`;
       await stopCamera();
     }
     const stall = findStallByQrValue(rawValue);
     if (!stall) {
-      qrStatus.textContent = 'No se encontró un cajón disponible con ese código.';
+      qrStatus.textContent = fromCamera
+        ? `El QR sí se leyó (${String(rawValue).trim()}), pero no coincide con un cajón disponible.`
+        : 'No se encontró un cajón disponible con ese código.';
       qrStatus.classList.add('is-error');
       return false;
     }
@@ -220,62 +246,56 @@
   }
 
   async function startCamera() {
-    if (!window.Html5Qrcode || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      qrStatus.textContent = 'El escaneo de cámara no está disponible; ingresa el código del cajón manualmente.';
+    const isLoopback = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+    if (!window.jsQR) {
+      qrStatus.textContent = 'No se pudo cargar el lector QR. Puedes ingresar el código del cajón manualmente.';
+      qrStatus.classList.add('is-error');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      qrStatus.textContent = !window.isSecureContext && !isLoopback
+        ? 'El navegador no habilitó la cámara en esta dirección HTTP. Intenta con HTTPS o ingresa el código manualmente.'
+        : 'El escaneo de cámara no está disponible; ingresa el código del cajón manualmente.';
+      qrStatus.classList.add('is-error');
       return;
     }
 
-    let startPromise = null;
     try {
       qrStatus.classList.remove('is-error');
-      qrStatus.textContent = 'Buscando una cámara disponible…';
-      const cameras = await window.Html5Qrcode.getCameras();
+      qrStatus.textContent = 'Activando la cámara trasera…';
       if (!scannerOpen) {
         return;
       }
-      if (!cameras.length) {
-        qrStatus.textContent = 'No se encontró una cámara. Ingresa el código del cajón manualmente.';
-        qrStatus.classList.add('is-error');
+      scanHandled = false;
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      });
+      if (!scannerOpen) {
+        await stopCamera();
         return;
       }
-
-      const camera = cameras.find(function (availableCamera) {
-        return /back|rear|environment|trasera/i.test(availableCamera.label);
-      }) || cameras[0];
-      const reader = new window.Html5Qrcode('qr-reader');
-      qrReader = reader;
-      scanHandled = false;
-      startPromise = reader.start(
-        camera.id,
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        function (decodedText) {
-          if (scanHandled) {
-            return;
-          }
-          scanHandled = true;
-          useQrValue(decodedText, true).catch(function (error) {
-            console.error('No se pudo procesar el código QR.', error);
-            qrStatus.textContent = 'No se pudo procesar el código QR. Puedes ingresarlo manualmente.';
-            qrStatus.classList.add('is-error');
-          });
-        },
-        function () {}
-      );
-      cameraStartPromise = startPromise;
-      await startPromise;
-      if (scannerOpen && qrReader === reader) {
-        cameraFrame.classList.add('camera-ready');
-        qrStatus.textContent = 'Cámara activa. Apunta al código QR del cajón.';
-      }
+      qrReaderContainer.srcObject = cameraStream;
+      await qrReaderContainer.play();
+      cameraFrame.classList.add('camera-ready');
+      qrStatus.textContent = 'Cámara activa. Coloca el QR dentro del marco.';
+      scanStartedAt = Date.now();
+      lastFrameScanAt = 0;
+      scanHintShown = false;
+      scanAnimationFrame = window.requestAnimationFrame(scanQrFrame);
     } catch (error) {
       await stopCamera();
       if (scannerOpen) {
-        qrStatus.textContent = 'No se pudo acceder a la cámara. Puedes ingresar el código manualmente.';
+        const blockedByHttp = !window.isSecureContext && !isLoopback &&
+          ['NotAllowedError', 'SecurityError', 'TypeError'].includes(error.name);
+        qrStatus.textContent = blockedByHttp
+          ? 'El navegador bloqueó la cámara desde esta dirección HTTP. Intenta con HTTPS o ingresa el código manualmente.'
+          : `No se pudo iniciar la cámara (${error.name || 'error'}). Revisa el permiso e inténtalo de nuevo.`;
         qrStatus.classList.add('is-error');
-      }
-    } finally {
-      if (cameraStartPromise === startPromise) {
-        cameraStartPromise = null;
       }
     }
   }
@@ -286,7 +306,6 @@
     document.getElementById('open-qr-scanner').setAttribute('aria-expanded', 'true');
     qrStatus.classList.remove('is-error');
     qrStatus.textContent = 'Apunta la cámara al QR o escribe el código del cajón.';
-    qrInput.focus();
     startCamera();
   }
 
@@ -305,6 +324,199 @@
   function formatDate(value) {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('es-MX');
+  }
+
+  function currentDriver() {
+    const user = window.SanPedroAuth && window.SanPedroAuth.getSession();
+    return user && window.SanPedroAuth.normalizeRole(user.rol) === 'conductor' ? user : null;
+  }
+
+  function fillSavedVehicleOptions() {
+    savedVehicleSelect.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Selecciona un vehículo para autocompletar';
+    savedVehicleSelect.appendChild(placeholder);
+    savedVehicles.forEach(function (vehicle) {
+      const option = document.createElement('option');
+      option.value = String(vehicle.id_vehiculo);
+      const description = [vehicle.placas, [vehicle.marca, vehicle.modelo].filter(Boolean).join(' ')].filter(Boolean);
+      option.textContent = description.join(' · ');
+      savedVehicleSelect.appendChild(option);
+    });
+    savedVehicleField.hidden = savedVehicles.length === 0;
+  }
+
+  function renderRecentSessions(sessions) {
+    recentSessionsList.replaceChildren();
+    if (!sessions.length) {
+      recentSessionsMessage.textContent = 'Todavía no tienes estacionamientos registrados.';
+      return;
+    }
+    recentSessionsMessage.textContent = '';
+
+    sessions.forEach(function (session) {
+      const item = document.createElement('article');
+      item.className = 'recent-session';
+      const heading = document.createElement('div');
+      heading.className = 'recent-session-heading';
+      const title = document.createElement('h3');
+      title.textContent = `Cajón ${session.cajon} · ${session.placas}`;
+      const status = document.createElement('span');
+      const isActive = session.puede_extender;
+      status.className = `recent-session-status${isActive ? ' is-active' : ''}`;
+      status.textContent = isActive ? 'Activa' : (session.estado === 'activa' ? 'Vencida' : (session.estado || 'Finalizada'));
+      heading.append(title, status);
+
+      const details = document.createElement('p');
+      details.className = 'recent-session-dates';
+      details.textContent = `Inicio: ${formatDate(session.fecha_hora_inicio)} · Vence: ${formatDate(session.fecha_hora_vencimiento)}`;
+      const vehicle = document.createElement('p');
+      vehicle.className = 'recent-session-vehicle';
+      vehicle.textContent = [session.marca, session.modelo, session.tipo_vehiculo].filter(Boolean).join(' ') || 'Vehículo';
+
+      const paymentsTitle = document.createElement('strong');
+      paymentsTitle.className = 'recent-session-payments-title';
+      paymentsTitle.textContent = `Pagos · Total ${formatCurrency(session.monto_total)}`;
+      const payments = document.createElement('ul');
+      payments.className = 'recent-session-payments';
+      session.pagos.forEach(function (payment) {
+        const paymentItem = document.createElement('li');
+        paymentItem.textContent = `${formatCurrency(payment.monto)} · ${payment.metodo_pago.replace(/_/g, ' ')} · ${formatDate(payment.fecha_hora_pago)} · ${payment.estado_transaccion}`;
+        payments.appendChild(paymentItem);
+      });
+      if (!session.pagos.length) {
+        const paymentItem = document.createElement('li');
+        paymentItem.textContent = 'Sin pagos registrados';
+        payments.appendChild(paymentItem);
+      }
+      item.append(heading, vehicle, details, paymentsTitle, payments);
+
+      if (isActive) {
+        const extendButton = document.createElement('button');
+        extendButton.type = 'button';
+        extendButton.className = 'recent-session-extend';
+        extendButton.textContent = 'Extender +1 hora';
+        const extendMessage = document.createElement('p');
+        extendMessage.className = 'recent-session-message muted';
+        extendMessage.setAttribute('role', 'status');
+        extendButton.addEventListener('click', function () {
+          extendParkingSession(session.id_sesion, extendButton, extendMessage, item);
+        });
+        item.append(extendButton, extendMessage);
+      }
+      recentSessionsList.appendChild(item);
+    });
+  }
+
+  async function loadDriverAccountData() {
+    const user = currentDriver();
+    if (!user) {
+      savedVehicles = [];
+      fillSavedVehicleOptions();
+      recentSessions.hidden = true;
+      recentSessionsList.replaceChildren();
+      recentSessionsMessage.textContent = '';
+      return;
+    }
+
+    recentSessions.hidden = false;
+    recentSessionsMessage.textContent = 'Cargando tus estacionamientos…';
+    try {
+      const results = await Promise.all([
+        api.getUserVehicles(user.id),
+        api.getUserSessions(user.id)
+      ]);
+      if (!currentDriver() || currentDriver().id !== user.id) {
+        return;
+      }
+      savedVehicles = results[0];
+      fillSavedVehicleOptions();
+      renderRecentSessions(results[1]);
+    } catch (error) {
+      recentSessionsMessage.textContent = `No se pudo cargar tu historial: ${error.message}`;
+    }
+  }
+
+  function updateReceiptAfterExtension(session) {
+    if (String(session.id_sesion) !== String(activeSessionId)) {
+      return;
+    }
+    document.getElementById('receipt-end').textContent = formatDate(session.fecha_hora_vencimiento);
+    document.getElementById('receipt-amount').textContent = formatCurrency(session.monto_total);
+    document.getElementById('receipt-payment').textContent =
+      `${activePaymentLabel} · ${Number(session.duracion_minutos) / 60} h`;
+    updateCountdown(session.fecha_hora_vencimiento);
+  }
+
+  async function extendParkingSession(sessionId, button, statusElement, container) {
+    if (!currentDriver()) {
+      statusElement.textContent = 'Inicia sesión como conductor para extender esta sesión.';
+      return;
+    }
+    button.disabled = true;
+    statusElement.textContent = 'Calculando el nuevo vencimiento y el costo…';
+    const previousConfirmation = container.querySelector('.extension-confirmation');
+    if (previousConfirmation) {
+      previousConfirmation.remove();
+    }
+    try {
+      const quote = await api.quoteSessionExtension(sessionId, 60);
+      const confirmation = document.createElement('section');
+      confirmation.className = 'extension-confirmation';
+      confirmation.setAttribute('aria-label', 'Confirmación de extensión');
+      const title = document.createElement('strong');
+      title.textContent = '¿Confirmas extender una hora?';
+      const expiry = document.createElement('p');
+      expiry.textContent = `Nuevo vencimiento: ${formatDate(quote.nuevo_vencimiento)}`;
+      const cost = document.createElement('p');
+      cost.className = 'extension-confirmation-cost';
+      cost.textContent = `Costo adicional: ${formatCurrency(quote.costo)}`;
+      const actions = document.createElement('div');
+      actions.className = 'extension-confirmation-actions';
+      const confirmButton = document.createElement('button');
+      confirmButton.type = 'button';
+      confirmButton.textContent = 'Confirmar y pagar';
+      const cancelButton = document.createElement('button');
+      cancelButton.type = 'button';
+      cancelButton.className = 'secondary';
+      cancelButton.textContent = 'Cancelar';
+      const confirmationMessage = document.createElement('p');
+      confirmationMessage.className = 'extension-confirmation-message';
+      confirmationMessage.setAttribute('role', 'status');
+      confirmationMessage.setAttribute('aria-live', 'polite');
+      actions.append(confirmButton, cancelButton);
+      confirmation.append(title, expiry, cost, actions, confirmationMessage);
+      container.appendChild(confirmation);
+      statusElement.textContent = 'Revisa el nuevo vencimiento y el costo antes de confirmar.';
+      confirmButton.focus();
+
+      cancelButton.addEventListener('click', function () {
+        confirmation.remove();
+        statusElement.textContent = 'Extensión cancelada.';
+      });
+      confirmButton.addEventListener('click', async function () {
+        confirmButton.disabled = true;
+        cancelButton.disabled = true;
+        confirmationMessage.textContent = 'Registrando el pago y actualizando la sesión…';
+        try {
+          const session = await api.extendSession(sessionId, 60);
+          updateReceiptAfterExtension(session);
+          statusElement.textContent = `Extensión confirmada. Nuevo vencimiento: ${formatDate(session.fecha_hora_vencimiento)} · Cargo: ${formatCurrency(session.monto)}.`;
+          showMessage(`Tiempo ampliado por 1 hora. Cargo simulado: ${formatCurrency(session.monto)}.`);
+          confirmation.remove();
+          await loadDriverAccountData();
+        } catch (error) {
+          confirmationMessage.textContent = error.message;
+          confirmButton.disabled = false;
+          cancelButton.disabled = false;
+        }
+      });
+    } catch (error) {
+      statusElement.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function updateCountdown(expiresAt) {
@@ -336,6 +548,13 @@
   }
 
   function showReceipt(session, paymentLabel, durationHours) {
+    activeSessionId = session.id_sesion;
+    activePaymentLabel = paymentLabel.split(' · ')[0];
+    activeSessionCanExtend = Boolean(currentDriver());
+    document.getElementById('extend-button').hidden = !activeSessionCanExtend;
+    document.getElementById('extend-message').textContent = activeSessionCanExtend
+      ? 'La extensión agrega una hora y un pago simulado.'
+      : 'Inicia sesión antes de estacionarte para guardar y extender esta sesión.';
     document.getElementById('receipt-stall').textContent =
       `#${session.id_sesion} · ${session.identificador}`;
     document.getElementById('receipt-plates').textContent = session.placas;
@@ -348,6 +567,18 @@
     updateCountdown(session.fecha_hora_vencimiento);
   }
 
+  savedVehicleSelect.addEventListener('change', function () {
+    const vehicle = savedVehicles.find(function (item) {
+      return String(item.id_vehiculo) === savedVehicleSelect.value;
+    });
+    if (!vehicle) {
+      return;
+    }
+    document.getElementById('plates').value = vehicle.placas || '';
+    document.getElementById('make-model').value = [vehicle.marca, vehicle.modelo].filter(Boolean).join(' ');
+    document.getElementById('vehicle-type').value = vehicle.tipo_vehiculo || '';
+  });
+  window.addEventListener('sanpedropark:auth-change', loadDriverAccountData);
   stallSelect.addEventListener('change', updateTotal);
   hoursSelect.addEventListener('input', updateTotal);
   hoursSelect.addEventListener('change', updateTotal);
@@ -405,7 +636,7 @@
       const session = await api.createSession(sessionData);
       showReceipt(session, paymentSelect.options[paymentSelect.selectedIndex].text, durationHours);
       showMessage('Sesión activada y pago registrado.');
-      await loadStalls();
+      await Promise.all([loadStalls(), loadDriverAccountData()]);
     } catch (error) {
       showMessage(error.message);
     } finally {
@@ -413,9 +644,16 @@
     }
   });
 
-  document.getElementById('extend-button').addEventListener('click', function () {
-    showMessage('La API todavía no ofrece una operación para ampliar sesiones.');
+  const extendButton = document.getElementById('extend-button');
+  const extendMessage = document.getElementById('extend-message');
+  extendButton.addEventListener('click', function () {
+    if (!activeSessionId || !activeSessionCanExtend) {
+      extendMessage.textContent = 'Las extensiones requieren que inicies sesión antes de crear el estacionamiento.';
+      return;
+    }
+    extendParkingSession(activeSessionId, extendButton, extendMessage, document.querySelector('#receipt .ticket-body'));
   });
+  loadDriverAccountData();
 
   loadStalls().catch(function (error) {
     showMessage(`No se pudieron cargar los cajones: ${error.message}`);

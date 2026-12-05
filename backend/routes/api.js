@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const pool = require('../config/db');
 const { hashPassword, verifyPassword } = require('../config/passwords');
+const { releaseExpiredSessions } = require('../services/sessionMaintenance');
 
 const router = express.Router();
 const authCookieName = 'san_pedro_park_auth';
@@ -274,6 +275,7 @@ router.get('/health', asyncHandler(async (req, res) => {
 }));
 
 router.get('/cajones', requireAdminForInactiveStalls, asyncHandler(async (req, res) => {
+  await releaseExpiredSessions();
   const whereInactive = req.query.incluir_inactivos === 'true'
     ? ''
     : "WHERE c.estado_registro = 'activo'";
@@ -296,6 +298,88 @@ router.get('/cajones', requireAdminForInactiveStalls, asyncHandler(async (req, r
      ORDER BY c.identificador`
   );
   res.json(cajones);
+}));
+
+
+router.get('/vehiculos/usuario/:id', requireRole('conductor'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de usuario debe ser un entero positivo.' });
+  }
+  if (Number(req.params.id) !== req.authUser.id) {
+    return res.status(403).json({ error: 'Solo puedes consultar tus propios vehículos.' });
+  }
+
+  const [vehicles] = await pool.execute(
+    `SELECT id_vehiculo, placas, marca, modelo, tipo_vehiculo, fecha_registro
+     FROM vehiculo
+     WHERE id_usuario = ?
+     ORDER BY fecha_registro DESC, id_vehiculo DESC`,
+    [req.authUser.id]
+  );
+  res.json(vehicles);
+}));
+
+router.get('/sesiones/usuario/:id', requireRole('conductor'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de usuario debe ser un entero positivo.' });
+  }
+  if (Number(req.params.id) !== req.authUser.id) {
+    return res.status(403).json({ error: 'Solo puedes consultar tus propios estacionamientos.' });
+  }
+
+  await releaseExpiredSessions();
+  const [rows] = await pool.execute(
+    `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
+            s.fecha_hora_vencimiento, s.estado,
+            (s.estado = 'activa' AND s.fecha_hora_vencimiento > NOW()) AS puede_extender,
+            c.identificador AS cajon, v.placas, v.marca, v.modelo, v.tipo_vehiculo,
+            p.id_pago, p.monto, p.metodo_pago, p.estado_transaccion, p.fecha_hora_pago
+     FROM sesion s
+     INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+     INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+     LEFT JOIN pago p ON p.id_sesion = s.id_sesion
+     WHERE v.id_usuario = ?
+     ORDER BY s.fecha_hora_inicio DESC, s.id_sesion DESC,
+              p.fecha_hora_pago DESC, p.id_pago DESC`,
+    [req.authUser.id]
+  );
+
+  const sessions = new Map();
+  rows.forEach((row) => {
+    let session = sessions.get(row.id_sesion);
+    if (!session) {
+      session = {
+        id_sesion: row.id_sesion,
+        cajon: row.cajon,
+        placas: row.placas,
+        marca: row.marca,
+        modelo: row.modelo,
+        tipo_vehiculo: row.tipo_vehiculo,
+        duracion_minutos: row.duracion_minutos,
+        fecha_hora_inicio: row.fecha_hora_inicio,
+        fecha_hora_vencimiento: row.fecha_hora_vencimiento,
+        estado: row.estado,
+        puede_extender: Boolean(row.puede_extender),
+        monto_total: 0,
+        pagos: []
+      };
+      sessions.set(row.id_sesion, session);
+    }
+    if (row.id_pago !== null) {
+      const amount = Number(row.monto);
+      if (row.estado_transaccion === 'aprobado') {
+        session.monto_total += amount;
+      }
+      session.pagos.push({
+        id_pago: row.id_pago,
+        monto: amount,
+        metodo_pago: row.metodo_pago,
+        estado_transaccion: row.estado_transaccion,
+        fecha_hora_pago: row.fecha_hora_pago
+      });
+    }
+  });
+  res.json(Array.from(sessions.values()));
 }));
 
 router.post('/cajones', requireRole('administrador'), asyncHandler(async (req, res) => {
@@ -459,6 +543,7 @@ router.put('/cajones/:id', requireRole('administrador'), asyncHandler(async (req
 }));
 
 router.get('/inspector/sesiones', requireRole('inspector'), asyncHandler(async (req, res) => {
+  await releaseExpiredSessions();
   const [sesiones] = await pool.execute(
     `SELECT c.id_cajon, c.identificador, c.estado_actual,
             s.id_sesion, v.placas, v.marca, v.modelo, v.tipo_vehiculo,
@@ -538,6 +623,7 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'El método de pago no es válido.' });
   }
 
+  await releaseExpiredSessions();
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -602,10 +688,15 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       ) {
         throw httpError('La placa está asociada a otra cuenta.', 409);
       }
-      if (rawUserId !== null && vehicle.id_usuario === null) {
+      if (rawUserId !== null) {
         await connection.execute(
-          'UPDATE vehiculo SET id_usuario = ? WHERE id_vehiculo = ?',
-          [Number(rawUserId), vehicleId]
+          `UPDATE vehiculo
+           SET id_usuario = ?,
+               marca = COALESCE(NULLIF(?, ''), marca),
+               modelo = COALESCE(NULLIF(?, ''), modelo),
+               tipo_vehiculo = ?
+           WHERE id_vehiculo = ?`,
+          [Number(rawUserId), normalizedMake, normalizedModel, normalizedVehicleType, vehicleId]
         );
       }
     } else {
@@ -637,7 +728,8 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     );
 
     const [createdSession] = await connection.execute(
-      `SELECT s.id_sesion, s.fecha_hora_inicio, s.fecha_hora_vencimiento, s.estado,
+      `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
+              s.fecha_hora_vencimiento, s.estado,
               c.identificador, v.placas, p.id_pago, p.monto, p.metodo_pago
        FROM sesion s
        INNER JOIN cajon c ON c.id_cajon = s.id_cajon
@@ -655,6 +747,209 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       await connection.rollback();
     } catch (rollbackError) {
       console.error('Error al revertir la transacción de sesión:', rollbackError);
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+
+
+
+router.put('/sesiones/:id/finalizar', requireRole('conductor', 'administrador'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT s.id_sesion, s.id_cajon, s.estado, s.fecha_hora_vencimiento,
+              v.id_usuario, (s.fecha_hora_vencimiento <= NOW()) AS ya_vencio
+       FROM sesion s
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       WHERE s.id_sesion = ?
+       FOR UPDATE`,
+      [Number(req.params.id)]
+    );
+    const session = sessions[0];
+    if (!session) {
+      throw httpError('No se encontró la sesión solicitada.', 404);
+    }
+    if (req.authUser.rol === 'conductor' && Number(session.id_usuario) !== req.authUser.id) {
+      throw httpError('Solo puedes finalizar tus propias sesiones.', 403);
+    }
+    if (session.estado !== 'activa') {
+      throw httpError('La sesión ya no está activa.', 409);
+    }
+
+    const nextState = Boolean(session.ya_vencio) ? 'vencida' : 'cancelada';
+    await connection.execute(
+      'UPDATE sesion SET estado = ? WHERE id_sesion = ?',
+      [nextState, session.id_sesion]
+    );
+    await connection.execute(
+      `UPDATE cajon c
+       SET estado_actual = 'disponible'
+       WHERE c.id_cajon = ?
+         AND NOT EXISTS (
+           SELECT 1
+           FROM sesion s
+           WHERE s.id_cajon = c.id_cajon
+             AND s.estado = 'activa'
+             AND s.fecha_hora_vencimiento > NOW()
+         )`,
+      [session.id_cajon]
+    );
+    await connection.commit();
+    res.json({ id_sesion: session.id_sesion, id_cajon: session.id_cajon, estado: nextState });
+  } catch (error) {
+    console.error(error);
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      console.error('No se pudo revertir la finalización de sesión:', rollbackError);
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+router.post('/sesiones/:id/extender/cotizar', requireRole('conductor'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
+  }
+  const minutes = Number((req.body || {}).duracion_minutos);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    return res.status(400).json({ error: 'La extensión debe ser de 1 a 1440 minutos.' });
+  }
+
+  const [sessions] = await pool.execute(
+    `SELECT s.id_sesion, s.estado, s.fecha_hora_vencimiento,
+            TIMESTAMPADD(MINUTE, ?, s.fecha_hora_vencimiento) AS nuevo_vencimiento,
+            v.id_usuario, z.tarifa_por_hora,
+            (s.fecha_hora_vencimiento > NOW()) AS tiempo_vigente
+     FROM sesion s
+     INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+     INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+     INNER JOIN zona z ON z.id_zona = c.id_zona
+     WHERE s.id_sesion = ?`,
+    [minutes, Number(req.params.id)]
+  );
+  const session = sessions[0];
+  if (!session) {
+    return res.status(404).json({ error: 'No se encontró la sesión solicitada.' });
+  }
+  if (Number(session.id_usuario) !== req.authUser.id) {
+    return res.status(403).json({ error: 'Solo puedes extender tus propias sesiones.' });
+  }
+  if (session.estado !== 'activa' || !Boolean(session.tiempo_vigente)) {
+    return res.status(409).json({ error: 'Solo puedes extender una sesión que siga activa.' });
+  }
+
+  res.json({
+    id_sesion: session.id_sesion,
+    fecha_hora_vencimiento_actual: session.fecha_hora_vencimiento,
+    nuevo_vencimiento: session.nuevo_vencimiento,
+    duracion_agregada_minutos: minutes,
+    costo: Number((Number(session.tarifa_por_hora) * minutes / 60).toFixed(2))
+  });
+}));
+
+router.post('/sesiones/:id/extender', requireRole('conductor'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
+  }
+  const minutes = Number((req.body || {}).duracion_minutos);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    return res.status(400).json({ error: 'La extensión debe ser de 1 a 1440 minutos.' });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT s.id_sesion, s.id_cajon, s.estado, s.duracion_minutos,
+              s.fecha_hora_vencimiento, v.id_usuario, z.tarifa_por_hora,
+              (s.fecha_hora_vencimiento > NOW()) AS tiempo_vigente
+       FROM sesion s
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+       INNER JOIN zona z ON z.id_zona = c.id_zona
+       WHERE s.id_sesion = ?
+       FOR UPDATE`,
+      [Number(req.params.id)]
+    );
+    const session = sessions[0];
+    if (!session) {
+      throw httpError('No se encontró la sesión solicitada.', 404);
+    }
+    if (Number(session.id_usuario) !== req.authUser.id) {
+      throw httpError('Solo puedes extender tus propias sesiones.', 403);
+    }
+    if (session.estado !== 'activa' || !Boolean(session.tiempo_vigente)) {
+      throw httpError('Solo puedes extender una sesión que siga activa.', 409);
+    }
+
+    const [payments] = await connection.execute(
+      `SELECT metodo_pago
+       FROM pago
+       WHERE id_sesion = ? AND estado_transaccion = 'aprobado'
+       ORDER BY fecha_hora_pago DESC, id_pago DESC
+       LIMIT 1`,
+      [session.id_sesion]
+    );
+    if (payments.length === 0) {
+      throw httpError('No se encontró un pago aprobado para esta sesión.', 409);
+    }
+
+    const amount = Number((Number(session.tarifa_por_hora) * minutes / 60).toFixed(2));
+    await connection.execute(
+      `UPDATE sesion
+       SET duracion_minutos = duracion_minutos + ?,
+           fecha_hora_vencimiento = DATE_ADD(fecha_hora_vencimiento, INTERVAL ? MINUTE)
+       WHERE id_sesion = ?`,
+      [minutes, minutes, session.id_sesion]
+    );
+    const [paymentResult] = await connection.execute(
+      `INSERT INTO pago
+         (id_sesion, monto, metodo_pago, estado_transaccion, fecha_hora_pago)
+       VALUES (?, ?, ?, 'aprobado', NOW())`,
+      [session.id_sesion, amount, payments[0].metodo_pago]
+    );
+    const [updatedRows] = await connection.execute(
+      `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
+              s.fecha_hora_vencimiento, s.estado, c.identificador,
+              v.placas, p.metodo_pago
+       FROM sesion s
+       INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       INNER JOIN pago p ON p.id_pago = ?
+       WHERE s.id_sesion = ?`,
+      [paymentResult.insertId, session.id_sesion]
+    );
+    const [totalRows] = await connection.execute(
+      `SELECT COALESCE(SUM(monto), 0) AS monto_total
+       FROM pago
+       WHERE id_sesion = ? AND estado_transaccion = 'aprobado'`,
+      [session.id_sesion]
+    );
+    await connection.commit();
+    res.json({
+      ...updatedRows[0],
+      monto: amount,
+      monto_total: Number(totalRows[0].monto_total),
+      duracion_agregada_minutos: minutes
+    });
+  } catch (error) {
+    console.error(error);
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      console.error('Error al revertir la extensión de sesión:', rollbackError);
     }
     throw error;
   } finally {
@@ -706,6 +1001,7 @@ router.post('/incidencias', requireRole('inspector'), asyncHandler(async (req, r
 }));
 
 const getAdminRecords = asyncHandler(async (req, res) => {
+  await releaseExpiredSessions();
   const [summaryRows] = await pool.execute(
     `SELECT
        (SELECT COALESCE(SUM(monto), 0) FROM pago WHERE estado_transaccion = 'aprobado')

@@ -9,6 +9,7 @@
   const stallSelect = document.getElementById('qr-stall');
   const stallEditForm = document.getElementById('stall-edit-form');
   const stallEditMessage = document.getElementById('stall-edit-message');
+  const stallsBody = document.getElementById('qr-stalls-body');
   let stalls = [];
 
   function formatCurrency(amount) {
@@ -119,8 +120,8 @@
     if (window.QRCode) {
       new window.QRCode(output, {
         text: code,
-        width: 176,
-        height: 176
+        width: 240,
+        height: 240
       });
     } else {
       output.textContent = code;
@@ -143,9 +144,40 @@
     renderQr(stall);
   }
 
+  function renderStallQrTable() {
+    stallsBody.replaceChildren();
+    if (stalls.length === 0) {
+      emptyRow(stallsBody, 'No hay cajones registrados.', 5);
+      return;
+    }
+
+    stalls.forEach(function (stall) {
+      const row = document.createElement('tr');
+      appendCell(row, stall.identificador);
+      appendCell(row, stall.zona);
+      appendCell(row, stall.estado_registro === 'activo' ? stall.estado_actual : 'inactivo');
+      appendCell(row, stall.codigo_qr || stall.identificador);
+      const actionCell = document.createElement('td');
+      const viewButton = document.createElement('button');
+      viewButton.type = 'button';
+      viewButton.className = 'secondary qr-table-action';
+      viewButton.textContent = 'Ver / Imprimir QR';
+      viewButton.addEventListener('click', function () {
+        stallSelect.value = String(stall.id_cajon);
+        fillEditForm(stall);
+        stallEditMessage.textContent = `QR listo con el código exacto: ${stall.codigo_qr || stall.identificador}`;
+        document.getElementById('qr-credential').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      actionCell.appendChild(viewButton);
+      row.appendChild(actionCell);
+      stallsBody.appendChild(row);
+    });
+  }
+
   async function loadStalls(selectedId) {
     const result = await api.getStalls(true);
     stalls = result;
+    renderStallQrTable();
     const previousId = selectedId || stallSelect.value;
     stallSelect.replaceChildren();
     stalls.forEach(function (stall) {
@@ -180,6 +212,11 @@
   stallSelect.addEventListener('change', function () {
     fillEditForm(selectedStall());
     stallEditMessage.textContent = '';
+  });
+  document.getElementById('print-qr-button').addEventListener('click', function () {
+    if (selectedStall()) {
+      window.print();
+    }
   });
 
   document.getElementById('stall-form').addEventListener('submit', async function (event) {

@@ -58,6 +58,25 @@
     createSession: function (data) {
       return post('/sesiones', data);
     },
+    finalizeSession: function (id) {
+      return put(`/sesiones/${encodeURIComponent(id)}/finalizar`, {});
+    },
+    getUserVehicles: function (id) {
+      return request(`/vehiculos/usuario/${encodeURIComponent(id)}`);
+    },
+    getUserSessions: function (id) {
+      return request(`/sesiones/usuario/${encodeURIComponent(id)}`);
+    },
+    quoteSessionExtension: function (id, durationMinutes) {
+      return post(`/sesiones/${encodeURIComponent(id)}/extender/cotizar`, {
+        duracion_minutos: durationMinutes
+      });
+    },
+    extendSession: function (id, durationMinutes) {
+      return post(`/sesiones/${encodeURIComponent(id)}/extender`, {
+        duracion_minutos: durationMinutes
+      });
+    },
     createIncident: function (data) {
       return post('/incidencias', data);
     },
