@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>Conductor | San Pedro Park</title>
-  <link rel="stylesheet" href="css/estilosCorregido.css">
+  <link rel="stylesheet" href="css/estilosCorregido.css?v=responsive-unification-4">
   <script src="js/auth.js"></script>
 </head>
 <body>
@@ -22,10 +22,10 @@
   <main class="container">
     <header class="page-heading"><p class="eyebrow">Movilidad inteligente · San Pedro, Coahuila</p><h1>Estacionamiento fácil y seguro</h1><p>Selecciona tu cajón, registra tu vehículo y paga tu tiempo de estacionamiento.</p></header>
     <div id="message" class="notice" role="status" hidden></div>
-    <div class="layout driver-layout">
+    <div id="driver-layout" class="layout driver-layout layout-sin-ticket">
       <section class="card driver-card">
         <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17.5 5 11h14l2 6.5"/><path d="M5 17.5h14v3H5zM7 11l1.5-4h7L18 11"/><circle cx="7.5" cy="17.5" r="1"/><circle cx="16.5" cy="17.5" r="1"/></svg></span><div><h2>Iniciar estacionamiento</h2><p>Completa los datos para activar tu sesión.</p></div></div>
-        <form id="parking-form">
+        <form id="parking-form" novalidate>
           <div class="form-grid">
             <div class="field full saved-vehicle-field" id="saved-vehicle-field" hidden>
               <label for="saved-vehicle-select">Mis vehículos guardados</label>
@@ -61,7 +61,7 @@
             </div>
             <div class="field">
               <label id="duration-label">Selecciona la duración</label>
-              <div class="duration-choices" role="group" aria-labelledby="duration-label">
+              <div class="duration-choices" id="duration-choices" role="group" aria-labelledby="duration-label">
                 <button class="duration-choice" type="button" data-duration="1" aria-pressed="true"><strong>1 h</strong><span>Rápido</span></button>
                 <button class="duration-choice" type="button" data-duration="2" aria-pressed="false"><strong>2 h</strong><span>Estancia corta</span></button>
                 <button class="duration-choice" type="button" data-duration="3" aria-pressed="false"><strong>3 h</strong><span>Media jornada</span></button>
@@ -80,18 +80,18 @@
             <div class="field full">
               <label for="payment-method">Método de pago (simulado)</label>
               <select id="payment-method">
-                <option value="Tarjeta simulada">Tarjeta bancaria</option><option value="Billetera digital simulada">Billetera digital</option><option value="Efectivo simulado">Efectivo</option>
+                <option value="tarjeta_simulada">Tarjeta bancaria</option><option value="efectivo_simulado">Efectivo en tienda</option>
               </select>
             </div>
           </div>
           <div class="row rate-line"><span class="muted">Tarifa <strong id="rate-label"></strong> / hora</span><span class="total" id="total"></span></div>
-          <button class="primary-action" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/></svg>Pagar y activar</button>
+          <button class="primary-action" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/></svg>Continuar al pago</button>
         </form>
       </section>
       <aside class="card receipt" id="receipt" hidden aria-live="polite">
         <div class="ticket-head">
-          <div class="ticket-title"><h2>Ticket digital</h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></div>
-          <p class="muted">Tu comprobante de estacionamiento está listo.</p>
+          <div class="ticket-title"><h2>Ticket de estacionamiento pagado</h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></div>
+          <p class="muted">Tu comprobante oficial está listo.</p>
         </div>
         <div class="ticket-body">
           <div class="row"><span class="ticket-status">Sesión activa</span><span class="ticket-reference"><small>Folio · Cajón</small><strong id="receipt-stall"></strong></span></div>
@@ -104,8 +104,28 @@
           </div>
           <div class="ticket-progress" role="img" aria-label="Indicador visual de sesión activa"><span></span></div>
           <p class="ticket-caption">Tiempo de estacionamiento en curso</p>
-          <button type="button" id="extend-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Extender tiempo +1 hora</button>
-          <p class="help" id="extend-message" role="status" aria-live="polite">La extensión agrega una hora y un pago simulado.</p>
+          <button type="button" id="extend-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Extender tiempo</button>
+          <p class="help" id="extend-message" role="status" aria-live="polite">Elige tiempo adicional y paga antes de ampliar tu sesión.</p>
+          <button type="button" id="finalize-session-button" class="finish-session-button">Finalizar sesión y liberar cajón</button>
+        </div>
+      </aside>
+      <aside id="cash-payment-modal" class="card cash-payment-panel" hidden aria-labelledby="cash-payment-title">
+        <p class="eyebrow">OXXO · Tienda de conveniencia</p>
+        <h2 id="cash-payment-title">Ficha de pago en efectivo</h2>
+        <p class="muted">Presenta esta referencia en caja. Tu espacio o extensión quedará pendiente hasta confirmar el pago.</p>
+        <div class="cash-payment-reference"><span>Folio de referencia</span><strong id="cash-payment-reference"></strong></div>
+        <div class="cash-barcode-wrap"><svg id="cash-payment-barcode" role="img" aria-label="Código de barras simulado"></svg></div>
+        <div class="cash-payment-amount"><span>Monto exacto a pagar</span><strong id="cash-payment-amount"></strong></div>
+        <ol class="cash-payment-instructions">
+          <li>Indica en caja que realizarás un pago de estacionamiento San Pedro Park.</li>
+          <li>Proporciona el folio de referencia o muestra el código de barras.</li>
+          <li>Conserva tu comprobante. La activación ocurre al recibir la confirmación.</li>
+        </ol>
+        <p id="cash-payment-expiry" class="cash-payment-expiry"></p>
+        <p id="cash-payment-message" class="payment-status" role="status" aria-live="polite"></p>
+        <div class="payment-actions">
+          <button type="button" id="close-cash-payment" class="secondary">Cerrar ficha</button>
+          <button type="button" id="simulate-cash-payment">Simular pago recibido en tienda</button>
         </div>
       </aside>
     </div>
@@ -145,6 +165,85 @@
       </div>
     </section>
   </div>
+  <div id="finish-session-modal" class="finish-session-modal" role="presentation" hidden>
+    <section class="finish-session-dialog" role="dialog" aria-modal="true" aria-labelledby="finish-session-title" aria-describedby="finish-session-confirmation">
+      <h2 id="finish-session-title">Finalizar estacionamiento</h2>
+      <p id="finish-session-confirmation"></p>
+      <p id="finish-session-message" class="finish-session-message" role="status" aria-live="polite"></p>
+      <div class="finish-session-actions">
+        <button type="button" id="cancel-finish-session" class="secondary">Cancelar</button>
+        <button type="button" id="confirm-finish-session" class="finish-session-button">Sí, liberar cajón</button>
+      </div>
+    </section>
+  </div>
+  <div id="extension-payment-modal" class="payment-modal" role="presentation" hidden>
+    <section class="payment-dialog extension-payment-dialog" role="dialog" aria-modal="true" aria-labelledby="extension-payment-title">
+      <h2 id="extension-payment-title">Extender estacionamiento</h2>
+      <p class="muted">Elige tiempo adicional y método de pago. El tiempo se agregará después de confirmar el pago.</p>
+      <div class="field">
+        <label for="extension-duration">Tiempo adicional</label>
+        <select id="extension-duration">
+          <option value="30">30 minutos</option>
+          <option value="60">1 hora</option>
+          <option value="120">2 horas</option>
+          <option value="180">3 horas</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="extension-payment-method">Método de pago</label>
+        <select id="extension-payment-method">
+          <option value="tarjeta_simulada">Tarjeta</option>
+          <option value="efectivo_simulado">Efectivo en tienda</option>
+        </select>
+      </div>
+      <p class="extension-payment-total">Monto adicional: <strong id="extension-payment-amount">Calculando…</strong></p>
+      <p id="extension-payment-message" class="payment-status" role="status" aria-live="polite"></p>
+      <div class="payment-actions">
+        <button type="button" id="cancel-extension-payment" class="secondary">Cancelar</button>
+        <button type="button" id="continue-extension-payment">Continuar al pago</button>
+      </div>
+    </section>
+  </div>
+  <div id="card-payment-modal" class="payment-modal" role="presentation" hidden>
+    <section class="payment-dialog card-payment-dialog" role="dialog" aria-modal="true" aria-labelledby="card-payment-title">
+      <h2 id="card-payment-title">Pasarela de pago con tarjeta</h2>
+      <p class="muted">Simulación de demostración. No se realizará un cargo real ni se enviarán los datos de tarjeta al servidor.</p>
+      <div class="payment-card-visual" aria-live="polite">
+        <span class="payment-card-brand">SAN PEDRO PARK · PAGO SEGURO DEMO</span>
+        <strong id="card-visual-number">•••• •••• •••• ••••</strong>
+        <div><span id="card-visual-holder">NOMBRE DEL TITULAR</span><span id="card-visual-expiry">MM/AA</span></div>
+      </div>
+      <form id="card-payment-form" novalidate>
+        <div class="field">
+          <label for="card-holder">Nombre del titular</label>
+          <input id="card-holder" type="text" autocomplete="off" maxlength="80" aria-describedby="card-holder-error">
+          <span id="card-holder-error" class="error-message" role="alert" hidden></span>
+        </div>
+        <div class="field">
+          <label for="card-number">Número de tarjeta</label>
+          <input id="card-number" type="text" inputmode="numeric" autocomplete="off" maxlength="19" placeholder="0000 0000 0000 0000" aria-describedby="card-number-error">
+          <span id="card-number-error" class="error-message" role="alert" hidden></span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="card-expiry">Vencimiento (MM/AA)</label>
+            <input id="card-expiry" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="MM/AA" aria-describedby="card-expiry-error">
+            <span id="card-expiry-error" class="error-message" role="alert" hidden></span>
+          </div>
+          <div class="field">
+            <label for="card-cvv">CVV</label>
+            <input id="card-cvv" type="password" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="•••" aria-describedby="card-cvv-error">
+            <span id="card-cvv-error" class="error-message" role="alert" hidden></span>
+          </div>
+        </div>
+        <p id="card-payment-message" class="payment-status" role="status" aria-live="polite"></p>
+        <div class="payment-actions">
+          <button type="button" id="cancel-card-payment" class="secondary">Cancelar</button>
+          <button type="submit" id="confirm-card-payment">Confirmar pago</button>
+        </div>
+      </form>
+    </section>
+  </div>
   <footer class="footer">San Pedro Park · Servicio de estacionamiento urbano · Pagos de demostración</footer>
   <script>
     (function () {
@@ -164,6 +263,6 @@
   </script>
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js" onerror="this.onerror=null;this.src='https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'"></script>
   <script src="js/api.js"></script>
-  <script src="js/conductor.js?v=qr-direct-frame-1"></script>
+  <script src="js/conductor.js?v=payment-flow-1"></script>
 </body>
 </html>

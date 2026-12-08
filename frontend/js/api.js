@@ -55,11 +55,24 @@
     getAdminRecords: function () {
       return request('/admin/registros');
     },
+    getAdminInspectors: function () {
+      return request('/admin/inspectores');
+    },
+    createAdminInspector: function (data) {
+      return post('/admin/inspectores', data);
+    },
     createSession: function (data) {
       return post('/sesiones', data);
     },
-    finalizeSession: function (id) {
-      return put(`/sesiones/${encodeURIComponent(id)}/finalizar`, {});
+    confirmSessionPayment: function (id, guestFinalizationToken) {
+      return post(`/sesiones/${encodeURIComponent(id)}/confirmar-pago`, {
+        guest_finalization_token: guestFinalizationToken
+      });
+    },
+    finalizeSession: function (id, guestFinalizationToken) {
+      return put(`/sesiones/${encodeURIComponent(id)}/finalizar`, {
+        guest_finalization_token: guestFinalizationToken
+      });
     },
     getUserVehicles: function (id) {
       return request(`/vehiculos/usuario/${encodeURIComponent(id)}`);
@@ -72,9 +85,15 @@
         duracion_minutos: durationMinutes
       });
     },
-    extendSession: function (id, durationMinutes) {
+    createExtensionPayment: function (id, durationMinutes, paymentMethod) {
       return post(`/sesiones/${encodeURIComponent(id)}/extender`, {
-        duracion_minutos: durationMinutes
+        duracion_minutos: durationMinutes,
+        metodo_pago: paymentMethod
+      });
+    },
+    confirmExtensionPayment: function (id, paymentId) {
+      return post(`/sesiones/${encodeURIComponent(id)}/extender/confirmar-pago`, {
+        id_pago: paymentId
       });
     },
     createIncident: function (data) {

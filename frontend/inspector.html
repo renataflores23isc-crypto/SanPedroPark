@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>Inspector | San Pedro Park</title>
-  <link rel="stylesheet" href="css/estilosCorregido.css">
+  <link rel="stylesheet" href="css/estilosCorregido.css?v=responsive-unification-4">
   <script src="js/auth.js"></script>
 </head>
 <body>
@@ -27,12 +27,14 @@
         <div class="stall-summary" aria-label="Resumen de cajones">
           <div class="summary-count"><i class="dot available"></i><strong id="count-available">0</strong><span>Disponibles</span></div>
           <div class="summary-count"><i class="dot active"></i><strong id="count-active">0</strong><span>Activos</span></div>
+          <div class="summary-count"><i class="dot pending"></i><strong id="count-pending">0</strong><span>Pago pendiente</span></div>
           <div class="summary-count"><i class="dot warning"></i><strong id="count-warning">0</strong><span>Por vencer</span></div>
           <div class="summary-count"><i class="dot expired"></i><strong id="count-expired">0</strong><span>Vencidos</span></div>
         </div>
         <div class="status-legend" aria-label="Leyenda de estados">
           <span class="legend-item"><i class="dot available"></i>Disponible</span>
           <span class="legend-item"><i class="dot active"></i>Pagado</span>
+          <span class="legend-item"><i class="dot pending"></i>Pago pendiente · reservado</span>
           <span class="legend-item"><i class="dot warning"></i>Vence en 10 min o menos</span>
           <span class="legend-item"><i class="dot expired"></i>Vencido / sin pago</span>
         </div>
@@ -53,13 +55,13 @@
             <select id="incident-type"><option>Tiempo vencido</option><option>Estacionamiento sin pago</option><option>Obstrucción</option></select>
           </div>
           <div class="field full"><label for="incident-notes">Notas (opcional)</label><input id="incident-notes" maxlength="250" placeholder="Describe brevemente la incidencia"></div>
-          <div class="field full"><div class="actions"><button type="submit">Guardar incidencia</button><span id="incident-message" class="muted" role="status"></span></div></div>
+          <div class="field full"><div class="actions"><button type="submit">Guardar incidencia</button><span id="incident-message" class="feedback-message" role="status" aria-live="polite"></span></div></div>
         </form>
       </section>
     </div>
   </main>
   <footer class="footer">Monitoreo e incidencias conectados a la API de San Pedro Park.</footer>
   <script src="js/api.js"></script>
-  <script src="js/inspector.js"></script>
+  <script src="js/inspector.js?v=payment-flow-1"></script>
 </body>
 </html>

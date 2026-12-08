@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>Administrador | San Pedro Park</title>
-  <link rel="stylesheet" href="css/estilosCorregido.css">
+  <link rel="stylesheet" href="css/estilosCorregido.css?v=responsive-unification-4">
   <script src="js/auth.js"></script>
 </head>
 <body>
@@ -27,20 +27,26 @@
       <article class="metric"><span class="metric-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><small>Ingresos simulados</small><strong id="income-total">$0</strong></article>
       <article class="metric"><span class="metric-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 8v4m0 4h.01"/></svg></span><small>Incidencias</small><strong id="incident-count">0</strong></article>
     </section>
-    <div class="layout">
-      <div class="stack">
+    <div class="admin-tabs" role="tablist" aria-label="Secciones de administración">
+      <button id="admin-tab-stalls" class="admin-tab" type="button" role="tab" aria-selected="true" aria-controls="admin-panel-stalls" tabindex="0">Tarifas y Cajones</button>
+      <button id="admin-tab-operations" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-operations" tabindex="-1">Operaciones</button>
+      <button id="admin-tab-incidents" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-incidents" tabindex="-1">Incidencias</button>
+      <button id="admin-tab-inspectors" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-panel-inspectors" tabindex="-1">Inspectores</button>
+    </div>
+    <div class="admin-tab-panels">
+      <section id="admin-panel-stalls" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-stalls" tabindex="0">
         <section class="card">
           <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><div><h2>Configuración de tarifa</h2><p>Define el costo vigente por hora de estacionamiento.</p></div></div>
           <form id="rate-form" class="form-grid">
             <div class="field"><label for="zone-rate">Tarifa por hora (MXN)</label><input id="zone-rate" type="number" min="0.01" max="10000" step="0.01" required></div>
-            <div class="field" style="align-self:end"><button type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>Guardar tarifa</button></div>
+            <div class="field inspector-submit-field"><button type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>Guardar tarifa</button></div>
           </form>
         </section>
         <section class="card">
           <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v2m-3 3h4v2h-4"/></svg></span><div><h2>Alta de cajón y código QR</h2><p>Registra un espacio y prepara su credencial QR.</p></div></div>
-          <form id="stall-form" class="form-grid">
-            <div class="field"><label for="new-stall">Identificador del nuevo cajón</label><input id="new-stall" maxlength="12" placeholder="Ej. C-06" required></div>
-            <div class="field" style="align-self:end"><button type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Agregar cajón</button></div>
+          <form id="stall-form" class="form-grid" novalidate>
+            <div class="field"><label for="new-stall">Identificador del nuevo cajón</label><input id="new-stall" maxlength="12" placeholder="Ej. C-06" required aria-describedby="new-stall-error"><span id="new-stall-error" class="error-message" role="alert" hidden></span></div>
+            <div class="field inspector-submit-field"><button type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Agregar cajón</button></div>
           </form>
           <div class="field qr-select-field" style="margin-top:1rem"><label for="qr-stall">QR del cajón</label><select id="qr-stall"></select></div>
           <form id="stall-edit-form" class="form-grid" hidden>
@@ -61,7 +67,7 @@
                 <option value="inactivo">Inactivo</option>
               </select>
             </div>
-            <div class="field" style="align-self:end"><button type="submit">Guardar cambios del cajón</button></div>
+            <div class="field inspector-submit-field"><button type="submit">Guardar cambios del cajón</button></div>
           </form>
           <p id="stall-edit-message" class="muted" role="status"></p>
           <div class="qr-credential" id="qr-credential">
@@ -86,22 +92,61 @@
             </table>
           </div>
         </section>
-      </div>
-      <section class="card">
-        <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5m0 14h17"/><path d="m7 15 4-4 3 2 6-7"/></svg></span><div><h2>Operaciones</h2><p>Actividad y estado de las sesiones de estacionamiento.</p></div></div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Cajón</th><th>Vehículo</th><th>Inicio</th><th>Vencimiento</th><th>Estado</th><th>Total</th></tr></thead>
-          <tbody id="operations-body"></tbody>
-        </table></div>
+      </section>
+      <section id="admin-panel-operations" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-operations" tabindex="0" hidden>
+        <section class="card">
+          <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5m0 14h17"/><path d="m7 15 4-4 3 2 6-7"/></svg></span><div><h2>Operaciones</h2><p>Actividad y estado de las sesiones de estacionamiento.</p></div></div>
+          <div class="table-filters" aria-label="Filtros de operaciones">
+            <div class="field"><label for="operations-search">Placa, cajón o folio</label><input id="operations-search" type="search" placeholder="Buscar operaciones…"></div>
+            <div class="field"><label for="operations-date">Fecha</label><input id="operations-date" type="date"></div>
+            <button type="button" class="secondary clear-filters" id="operations-clear-filters">Limpiar filtros</button>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Folio</th><th>Cajón</th><th>Vehículo</th><th>Inicio</th><th>Vencimiento</th><th>Estado</th><th>Total</th></tr></thead>
+            <tbody id="operations-body"></tbody>
+          </table></div>
+          <nav class="pagination-controls" id="operations-pagination" aria-label="Paginación de operaciones">
+            <button type="button" class="secondary" id="operations-previous">« Anterior</button>
+            <span id="operations-page-info" aria-live="polite"></span>
+            <button type="button" class="secondary" id="operations-next">Siguiente »</button>
+          </nav>
+        </section>
+      </section>
+      <section id="admin-panel-incidents" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-incidents" tabindex="0" hidden>
+        <section class="card">
+          <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 8v4m0 4h.01"/></svg></span><div><h2>Incidencias registradas</h2><p>Reportes capturados por el equipo de inspección.</p></div></div>
+          <div class="table-filters" aria-label="Filtros de incidencias">
+            <div class="field"><label for="incidents-search">Placa, cajón o folio</label><input id="incidents-search" type="search" placeholder="Buscar incidencias…"></div>
+            <div class="field"><label for="incidents-date">Fecha</label><input id="incidents-date" type="date"></div>
+            <button type="button" class="secondary clear-filters" id="incidents-clear-filters">Limpiar filtros</button>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Folio</th><th>Cajón</th><th>Placas</th><th>Tipo</th><th>Notas</th><th>Fecha</th></tr></thead>
+            <tbody id="incidents-body"></tbody>
+          </table></div>
+          <nav class="pagination-controls" id="incidents-pagination" aria-label="Paginación de incidencias">
+            <button type="button" class="secondary" id="incidents-previous">« Anterior</button>
+            <span id="incidents-page-info" aria-live="polite"></span>
+            <button type="button" class="secondary" id="incidents-next">Siguiente »</button>
+          </nav>
+        </section>
+      </section>
+      <section id="admin-panel-inspectors" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-inspectors" tabindex="0" hidden>
+        <section class="card inspector-management">
+          <div class="card-heading"><span class="heading-icon" aria-hidden="true">＋</span><div><h2>Registrar Inspector</h2><p>Da de alta cuentas con acceso al panel de inspección.</p></div></div>
+          <form id="inspector-form" class="form-grid" novalidate>
+            <div class="field"><label for="inspector-name">Nombre completo</label><input id="inspector-name" name="nombre" maxlength="100" autocomplete="name" required aria-describedby="inspector-name-error"><span id="inspector-name-error" class="error-message" role="alert" hidden></span></div>
+            <div class="field"><label for="inspector-email">Correo electrónico</label><input id="inspector-email" name="correo" type="email" maxlength="120" autocomplete="email" required aria-describedby="inspector-email-error"><span id="inspector-email-error" class="error-message" role="alert" hidden></span></div>
+            <div class="field"><label for="inspector-password">Contraseña (mínimo 8 caracteres)</label><input id="inspector-password" name="contrasena" type="password" minlength="8" maxlength="128" autocomplete="new-password" required aria-describedby="inspector-password-error"><span id="inspector-password-error" class="error-message" role="alert" hidden></span></div>
+            <div class="field"><label for="inspector-password-confirm">Confirmar contraseña</label><input id="inspector-password-confirm" name="contrasena_confirmacion" type="password" maxlength="128" autocomplete="new-password" required aria-describedby="inspector-password-confirm-error"><span id="inspector-password-confirm-error" class="error-message" role="alert" hidden></span></div>
+            <div class="field inspector-submit-field"><button type="submit">Crear cuenta de Inspector</button></div>
+          </form>
+          <p id="inspector-form-message" class="feedback-message" role="status" aria-live="polite"></p>
+          <h3>Inspectores registrados</h3>
+          <ul id="inspectors-list" class="inspector-list" aria-live="polite"></ul>
+        </section>
       </section>
     </div>
-    <section class="card" style="margin-top:1.25rem">
-      <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 8v4m0 4h.01"/></svg></span><div><h2>Incidencias registradas</h2><p>Reportes capturados por el equipo de inspección.</p></div></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Cajón</th><th>Tipo</th><th>Notas</th><th>Fecha</th></tr></thead>
-        <tbody id="incidents-body"></tbody>
-      </table></div>
-    </section>
   </main>
   <footer class="footer">Panel de demostración; los pagos e ingresos no representan transacciones reales.</footer>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>

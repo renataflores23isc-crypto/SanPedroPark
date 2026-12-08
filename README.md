@@ -9,7 +9,7 @@ Sistema web para administrar cajones de estacionamiento, sesiones y pagos demost
 
 ## Instalación local
 
-1. Inicia MySQL en XAMPP. En phpMyAdmin importa `database/san_pedro_park.sql` para crear el esquema y los datos iniciales.
+1. Inicia MySQL en XAMPP. En phpMyAdmin importa `database/san_pedro_park.sql` para crear el esquema y los datos iniciales. En bases existentes, ejecuta una sola vez `database/finalizar_sesion_migration.sql` si aún no incluyen finalización manual y `database/pagos_pendientes_migration.sql` para habilitar efectivo y pagos de extensión pendientes.
 
 2. Desde `backend/`, instala dependencias y levanta Express:
 

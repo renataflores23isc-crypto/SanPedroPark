@@ -2,6 +2,13 @@
   const storageKey = 'sanPedroParkUser';
   const validRoles = ['conductor', 'inspector', 'administrador'];
 
+  function setAuthMessage(element, text, kind) {
+    element.textContent = text;
+    element.classList.toggle('is-error', kind === 'error');
+    element.classList.toggle('is-info', kind === 'info');
+    element.classList.toggle('is-success', kind === 'success');
+  }
+
   function normalizeRole(role) {
     const value = String(role || '').toLowerCase();
     return value === 'admin' ? 'administrador' : value;
@@ -101,25 +108,37 @@
             <p class="auth-message" id="auth-login-message" role="status" aria-live="polite"></p>
             <button type="submit">Iniciar sesión</button>
           </form>
-          <form id="auth-register-form" class="auth-form" hidden>
+          <form id="auth-register-form" class="auth-form" novalidate hidden>
             <div class="field">
               <label for="auth-register-name">Nombre</label>
-              <input id="auth-register-name" name="nombre" autocomplete="name" maxlength="100" required>
+              <input id="auth-register-name" name="nombre" autocomplete="name" maxlength="100" required aria-describedby="auth-register-name-error">
+              <span class="error-message" id="auth-register-name-error" role="alert" hidden></span>
             </div>
             <div class="field">
               <label for="auth-register-email">Correo</label>
-              <input id="auth-register-email" name="correo" type="email" autocomplete="email" maxlength="120" required>
+              <input id="auth-register-email" name="correo" type="email" autocomplete="email" maxlength="120" required aria-describedby="auth-register-email-error">
+              <span class="error-message" id="auth-register-email-error" role="alert" hidden></span>
             </div>
             <div class="field">
               <label for="auth-register-password">Contraseña (mínimo 8 caracteres)</label>
               <div class="auth-password-control">
-                <input id="auth-register-password" name="contrasena" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+                <input id="auth-register-password" name="contrasena" type="password" autocomplete="new-password" minlength="8" maxlength="128" required aria-describedby="auth-register-password-error">
                 <button type="button" class="auth-password-toggle" data-password-toggle="auth-register-password" aria-label="Mostrar contraseña" aria-pressed="false">Mostrar</button>
               </div>
+              <span class="error-message" id="auth-register-password-error" role="alert" hidden></span>
+            </div>
+            <div class="field">
+              <label for="auth-register-password-confirm">Confirmar contraseña</label>
+              <div class="auth-password-control">
+                <input id="auth-register-password-confirm" name="contrasena_confirmacion" type="password" autocomplete="new-password" maxlength="128" required aria-describedby="auth-register-password-confirm-error">
+                <button type="button" class="auth-password-toggle" data-password-toggle="auth-register-password-confirm" aria-label="Mostrar contraseña" aria-pressed="false">Mostrar</button>
+              </div>
+              <span class="error-message" id="auth-register-password-confirm-error" role="alert" hidden></span>
             </div>
             <div class="field">
               <label for="auth-register-plate">Placa (opcional)</label>
-              <input id="auth-register-plate" name="placa" maxlength="15" autocomplete="off">
+              <input id="auth-register-plate" name="placa" maxlength="10" autocomplete="off" placeholder="Ej. ABC-123-A" aria-describedby="auth-register-plate-error">
+              <span class="error-message" id="auth-register-plate-error" role="alert" hidden></span>
             </div>
             <p class="auth-message" id="auth-register-message" role="status" aria-live="polite"></p>
             <button type="submit">Crear cuenta de conductor</button>
@@ -133,9 +152,74 @@
     const registerForm = document.getElementById('auth-register-form');
     const loginMessage = document.getElementById('auth-login-message');
     const registerMessage = document.getElementById('auth-register-message');
+    const registerNameInput = document.getElementById('auth-register-name');
+    const registerNameError = document.getElementById('auth-register-name-error');
+    const registerEmailInput = document.getElementById('auth-register-email');
+    const registerEmailError = document.getElementById('auth-register-email-error');
+    const registerPasswordInput = document.getElementById('auth-register-password');
+    const registerPasswordError = document.getElementById('auth-register-password-error');
+    const registerPasswordConfirmInput = document.getElementById('auth-register-password-confirm');
+    const registerPasswordConfirmError = document.getElementById('auth-register-password-confirm-error');
+    const registerPlateInput = document.getElementById('auth-register-plate');
+    const registerPlateError = document.getElementById('auth-register-plate-error');
+    const duplicateEmailMessage = 'Este correo electrónico ya está registrado. Usa uno diferente.';
+    const platePattern = /^(?:[A-Z]{3}-?\d{3}-?[A-Z]|[A-Z]{2}-?\d{4}-?[A-Z]|[A-Z]-?\d{3}-?[A-Z]{2})$/;
     const loginTab = document.getElementById('auth-login-tab');
     const registerTab = document.getElementById('auth-register-tab');
     let lastFocusedElement = null;
+    let registerEmailIsDuplicate = false;
+
+    function setAuthFieldError(input, errorElement, errorText, showEmptyError) {
+      const shouldShow = Boolean(errorText && (
+        showEmptyError || input.value.length > 0 || errorElement.textContent
+      ));
+      input.classList.toggle('input-error', shouldShow);
+      input.setAttribute('aria-invalid', String(shouldShow));
+      errorElement.textContent = shouldShow ? errorText : '';
+      errorElement.hidden = !shouldShow;
+      return !shouldShow;
+    }
+
+    function validateRegistrationForm(showEmptyErrors) {
+      const nameValid = registerNameInput.value.trim().length > 0 &&
+        registerNameInput.value.trim().length <= 100;
+      const emailValid = registerEmailInput.value.trim().length <= 120 &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(registerEmailInput.value.trim());
+      const passwordValid = registerPasswordInput.value.length >= 8 &&
+        registerPasswordInput.value.length <= 128;
+      const passwordsMatch = registerPasswordInput.value === registerPasswordConfirmInput.value;
+      const confirmationProvided = registerPasswordConfirmInput.value.length > 0;
+      const emailError = !emailValid
+        ? 'Ingresa un correo electrónico válido.'
+        : (registerEmailIsDuplicate ? duplicateEmailMessage : '');
+      setAuthFieldError(
+        registerNameInput,
+        registerNameError,
+        nameValid ? '' : 'Ingresa tu nombre completo.',
+        showEmptyErrors
+      );
+      setAuthFieldError(
+        registerEmailInput,
+        registerEmailError,
+        emailError,
+        showEmptyErrors
+      );
+      setAuthFieldError(
+        registerPasswordInput,
+        registerPasswordError,
+        passwordValid ? '' : 'La contraseña debe tener mínimo 8 caracteres.',
+        showEmptyErrors
+      );
+      setAuthFieldError(
+        registerPasswordConfirmInput,
+        registerPasswordConfirmError,
+        !confirmationProvided
+          ? (showEmptyErrors ? 'Confirma tu contraseña.' : '')
+          : (passwordsMatch ? '' : 'Las contraseñas no coinciden.'),
+        showEmptyErrors
+      );
+      return nameValid && emailValid && passwordValid && confirmationProvided && passwordsMatch;
+    }
 
     function renderNavigation() {
       document.querySelectorAll('[data-auth-role]').forEach(function (link) {
@@ -199,7 +283,7 @@
       registerForm.hidden = showLogin;
       loginTab.setAttribute('aria-selected', String(showLogin));
       registerTab.setAttribute('aria-selected', String(!showLogin));
-      (showLogin ? loginMessage : registerMessage).textContent = '';
+      setAuthMessage(showLogin ? loginMessage : registerMessage, '', '');
     }
 
     function openModal() {
@@ -264,7 +348,7 @@
       event.preventDefault();
       const submitButton = loginForm.querySelector('[type="submit"]');
       submitButton.disabled = true;
-      loginMessage.textContent = 'Validando credenciales…';
+      setAuthMessage(loginMessage, 'Validando credenciales…', 'info');
       try {
         const user = await api.login({
           correo: document.getElementById('auth-login-email').value.trim(),
@@ -285,7 +369,7 @@
           window.location.assign('/conductor.html');
         }
       } catch (error) {
-        loginMessage.textContent = error.message;
+        setAuthMessage(loginMessage, error.message, 'error');
       } finally {
         submitButton.disabled = false;
       }
@@ -293,23 +377,76 @@
 
     registerForm.addEventListener('submit', async function (event) {
       event.preventDefault();
+      const plate = registerPlateInput.value;
+      const registrationFieldsValid = validateRegistrationForm(true);
+      const plateIsValid = !plate || platePattern.test(plate);
+      registerPlateInput.classList.toggle('input-error', !plateIsValid);
+      registerPlateInput.setAttribute('aria-invalid', String(!plateIsValid));
+      registerPlateError.textContent = plateIsValid ? '' : 'Formato de placa inválido. Usa un formato mexicano válido como ABC-123-A o AB-1234-A.';
+      registerPlateError.hidden = plateIsValid;
+      if (!plateIsValid) {
+        registerPlateInput.focus();
+        return;
+      }
+      if (!registrationFieldsValid) {
+        registerForm.querySelector('.input-error').focus();
+        return;
+      }
+
       const submitButton = registerForm.querySelector('[type="submit"]');
       submitButton.disabled = true;
-      registerMessage.textContent = 'Creando cuenta…';
-      const plate = document.getElementById('auth-register-plate').value.trim();
+      setAuthMessage(registerMessage, 'Creando cuenta…', 'info');
       try {
         const user = await api.registerDriver({
           nombre: document.getElementById('auth-register-name').value.trim(),
-          correo: document.getElementById('auth-register-email').value.trim(),
-          contrasena: document.getElementById('auth-register-password').value,
+          correo: registerEmailInput.value.trim(),
+          contrasena: registerPasswordInput.value,
           placa: plate || undefined
         });
         saveUser(user);
         closeModal();
       } catch (error) {
-        registerMessage.textContent = error.message;
+        if (error.message === duplicateEmailMessage) {
+          registerEmailIsDuplicate = true;
+          setAuthFieldError(registerEmailInput, registerEmailError, error.message);
+        }
+        setAuthMessage(registerMessage, error.message, 'error');
       } finally {
         submitButton.disabled = false;
+      }
+    });
+
+    registerPasswordInput.addEventListener('input', function () {
+      validateRegistrationForm(false);
+    });
+    registerPasswordConfirmInput.addEventListener('input', function () {
+      validateRegistrationForm(false);
+    });
+    registerPasswordConfirmInput.addEventListener('blur', function () {
+      validateRegistrationForm(false);
+    });
+    registerNameInput.addEventListener('input', function () {
+      validateRegistrationForm(false);
+    });
+    registerEmailInput.addEventListener('input', function () {
+      registerEmailIsDuplicate = false;
+      validateRegistrationForm(false);
+      if (registerMessage.textContent === duplicateEmailMessage) {
+        setAuthMessage(registerMessage, '', '');
+      }
+    });
+
+    registerPlateInput.addEventListener('input', function () {
+      const normalized = registerPlateInput.value.toUpperCase().replace(/\s+/g, '');
+      if (registerPlateInput.value !== normalized) {
+        registerPlateInput.value = normalized;
+      }
+      const plateIsValid = !normalized || platePattern.test(normalized);
+      if (plateIsValid || registerPlateError.textContent) {
+        registerPlateInput.classList.toggle('input-error', !plateIsValid);
+        registerPlateInput.setAttribute('aria-invalid', String(!plateIsValid));
+        registerPlateError.textContent = plateIsValid ? '' : 'Formato de placa inválido. Usa un formato mexicano válido como ABC-123-A o AB-1234-A.';
+        registerPlateError.hidden = plateIsValid;
       }
     });
 

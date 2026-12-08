@@ -8,6 +8,12 @@ const router = express.Router();
 const authCookieName = 'san_pedro_park_auth';
 const authLifetimeSeconds = 8 * 60 * 60;
 const authSigningKey = crypto.randomBytes(32);
+const mexicanPlatePattern = /^(?:[A-Z]{3}-?\d{3}-?[A-Z]|[A-Z]{2}-?\d{4}-?[A-Z]|[A-Z]-?\d{3}-?[A-Z]{2})$/;
+const plateFormatError = 'Formato de placa inválido. Usa un formato mexicano válido como ABC-123-A o AB-1234-A.';
+const emailAlreadyRegisteredMessage = 'Este correo electrónico ya está registrado. Usa uno diferente.';
+const vehicleDescriptionPattern = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+(?:[ -][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+)*$/;
+const vehicleTypes = ['Carro', 'Camioneta', 'Moto'];
+const parkingDurationsMinutes = [60, 120, 180, 240, 300, 360, 480, 720, 1440];
 
 const asyncHandler = (handler) => (req, res, next) => {
   Promise.resolve(handler(req, res, next)).catch(next);
@@ -21,7 +27,9 @@ const paymentMethods = {
   transferencia_simulada: 'transferencia_simulada',
   'billetera digital simulada': 'transferencia_simulada',
   saldo_simulado: 'saldo_simulado',
-  'efectivo simulado': 'saldo_simulado'
+  'efectivo simulado': 'efectivo_simulado',
+  efectivo: 'efectivo_simulado',
+  efectivo_simulado: 'efectivo_simulado'
 };
 
 const incidentTypes = {
@@ -38,6 +46,24 @@ function httpError(message, status) {
   const error = new Error(message);
   error.status = status;
   return error;
+}
+
+function hashGuestSessionFinalizationToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function isValidGuestSessionFinalizationToken(storedHash, token) {
+  if (
+    typeof storedHash !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(storedHash) ||
+    typeof token !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(token)
+  ) {
+    return false;
+  }
+  const expected = Buffer.from(storedHash, 'hex');
+  const supplied = Buffer.from(hashGuestSessionFinalizationToken(token), 'hex');
+  return crypto.timingSafeEqual(expected, supplied);
 }
 
 function encodeBase64Url(value) {
@@ -154,13 +180,20 @@ router.post('/auth/registro', asyncHandler(async (req, res) => {
     !email ||
     email.length > 120 ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-    password.length < 8 ||
-    password.length > 128 ||
-    (rawPlate !== undefined && rawPlate !== null && typeof rawPlate !== 'string') ||
-    plate.length > 15
+    (rawPlate !== undefined && rawPlate !== null && typeof rawPlate !== 'string')
   ) {
     return res.status(400).json({
-      error: 'Nombre, correo válido y contraseña de 8 a 128 caracteres son obligatorios; la placa es opcional.'
+      error: 'Nombre y correo válido son obligatorios; la placa es opcional.'
+    });
+  }
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({
+      error: 'La contraseña debe tener mínimo 8 caracteres.'
+    });
+  }
+  if (plate !== '' && !mexicanPlatePattern.test(plate)) {
+    return res.status(400).json({
+      error: plateFormatError
     });
   }
 
@@ -169,11 +202,11 @@ router.post('/auth/registro', asyncHandler(async (req, res) => {
   try {
     await connection.beginTransaction();
     const [existingUsers] = await connection.execute(
-      'SELECT id_usuario FROM usuario WHERE correo = ? LIMIT 1 FOR UPDATE',
+      'SELECT id_usuario FROM usuario WHERE LOWER(TRIM(correo)) = ? LIMIT 1 FOR UPDATE',
       [email]
     );
     if (existingUsers.length > 0) {
-      throw httpError('Ya existe una cuenta con ese correo.', 409);
+      throw httpError(emailAlreadyRegisteredMessage, 409);
     }
 
     if (plate) {
@@ -215,7 +248,13 @@ router.post('/auth/registro', asyncHandler(async (req, res) => {
     }
     if (error.code === 'ER_DUP_ENTRY') {
       error.status = 409;
-      error.message = 'El correo o la placa ya están registrados.';
+      const [duplicateUsers] = await connection.execute(
+        'SELECT id_usuario FROM usuario WHERE LOWER(TRIM(correo)) = ? LIMIT 1',
+        [email]
+      );
+      error.message = duplicateUsers.length > 0
+        ? emailAlreadyRegisteredMessage
+        : 'La placa ya está registrada.';
     }
     throw error;
   } finally {
@@ -289,7 +328,8 @@ router.get('/cajones', requireAdminForInactiveStalls, asyncHandler(async (req, r
        ON s.id_sesion = (
          SELECT s2.id_sesion
          FROM sesion s2
-         WHERE s2.id_cajon = c.id_cajon AND s2.estado = 'activa'
+         WHERE s2.id_cajon = c.id_cajon AND s2.estado IN ('activa', 'pendiente_pago')
+           AND s2.fecha_hora_vencimiento > NOW()
          ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
          LIMIT 1
        )
@@ -409,7 +449,7 @@ router.post('/cajones', requireRole('administrador'), asyncHandler(async (req, r
     [normalizedIdentifier, normalizedQrCode]
   );
   if (duplicates.length > 0) {
-    return res.status(409).json({ error: 'El identificador o el código QR ya están registrados.' });
+    return res.status(409).json({ error: 'El identificador del cajón o el código QR ya está registrado.' });
   }
 
   try {
@@ -430,7 +470,7 @@ router.post('/cajones', requireRole('administrador'), asyncHandler(async (req, r
   } catch (error) {
     console.error(error);
     if (error.code === 'ER_DUP_ENTRY') {
-      error.status = 409;
+      throw httpError('El identificador del cajón o el código QR ya está registrado.', 409);
     }
     throw error;
   }
@@ -551,6 +591,7 @@ router.get('/inspector/sesiones', requireRole('inspector'), asyncHandler(async (
             TIMESTAMPDIFF(MINUTE, NOW(), s.fecha_hora_vencimiento) AS minutos_restantes,
             CASE
               WHEN s.id_sesion IS NULL THEN 'disponible'
+              WHEN s.estado = 'pendiente_pago' THEN 'pendiente_pago'
               WHEN s.fecha_hora_vencimiento <= NOW() THEN 'vencido'
               WHEN TIMESTAMPDIFF(MINUTE, NOW(), s.fecha_hora_vencimiento) <= 10 THEN 'por_vencer'
               ELSE 'activo'
@@ -560,7 +601,9 @@ router.get('/inspector/sesiones', requireRole('inspector'), asyncHandler(async (
        ON s.id_sesion = (
          SELECT s2.id_sesion
          FROM sesion s2
-         WHERE s2.id_cajon = c.id_cajon AND s2.estado = 'activa'
+         WHERE s2.id_cajon = c.id_cajon
+           AND s2.estado IN ('activa', 'pendiente_pago')
+           AND s2.fecha_hora_vencimiento > NOW()
          ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
          LIMIT 1
        )
@@ -586,9 +629,15 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
   } = req.body || {};
 
   const normalizedPlates = typeof placas === 'string' ? placas.trim().toUpperCase() : '';
+  const plateLookup = normalizedPlates.replace(/[-\s]/g, '');
   const normalizedVehicleType = typeof vehicleType === 'string' ? vehicleType.trim() : '';
   const normalizedMake = typeof marca === 'string' ? marca.trim() : '';
   const normalizedModel = typeof modelo === 'string' ? modelo.trim() : '';
+  const normalizedVehicleDescription = [normalizedMake, normalizedModel].filter(Boolean).join(' ').replace(/\s+/g, ' ');
+  const guestFinalizationToken = rawUserId === null ? crypto.randomBytes(32).toString('hex') : null;
+  const finalizationTokenHash = guestFinalizationToken
+    ? hashGuestSessionFinalizationToken(guestFinalizationToken)
+    : null;
   const stallLookup = rawStallId || identificador;
   const hasDuration = durationMinutes !== undefined || horas !== undefined;
   const minutes = durationMinutes !== undefined
@@ -600,19 +649,25 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       error: 'Se requieren placas, cajón, tipo_vehiculo y una duración en horas o minutos.'
     });
   }
+  if (!mexicanPlatePattern.test(normalizedPlates)) {
+    return res.status(400).json({ error: plateFormatError });
+  }
   if (
-    normalizedPlates.length > 15 ||
     normalizedVehicleType.length > 30 ||
     normalizedMake.length > 50 ||
     normalizedModel.length > 50 ||
+    normalizedVehicleDescription.length < 3 ||
+    !/[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(normalizedVehicleDescription) ||
+    !vehicleDescriptionPattern.test(normalizedVehicleDescription) ||
+    !vehicleTypes.includes(normalizedVehicleType) ||
     (marca != null && typeof marca !== 'string') ||
     (modelo != null && typeof modelo !== 'string') ||
     typeof vehicleType !== 'string'
   ) {
-    return res.status(400).json({ error: 'Los datos del vehículo no son válidos o exceden el límite permitido.' });
+    return res.status(400).json({ error: 'Las placas, marca, modelo o tipo de vehículo no son válidos.' });
   }
-  if (!Number.isFinite(minutes) || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-    return res.status(400).json({ error: 'La duración debe ser de 1 a 1440 minutos.' });
+  if (!parkingDurationsMinutes.includes(minutes)) {
+    return res.status(400).json({ error: 'Selecciona una duración disponible válida.' });
   }
   if (rawUserId !== null && !isPositiveInteger(rawUserId)) {
     return res.status(400).json({ error: 'id_usuario debe ser un entero positivo o null.' });
@@ -625,8 +680,16 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
 
   await releaseExpiredSessions();
   const connection = await pool.getConnection();
+  const plateLockName = `sanpedropark:plate:${plateLookup}`;
+  let plateLockAcquired = false;
+  let connectionDestroyed = false;
   try {
     await connection.beginTransaction();
+    const [lockRows] = await connection.execute('SELECT GET_LOCK(?, 5) AS acquired', [plateLockName]);
+    if (Number(lockRows[0].acquired) !== 1) {
+      throw httpError('No se pudo validar esta placa en este momento. Inténtalo nuevamente.', 503);
+    }
+    plateLockAcquired = true;
 
     if (rawUserId !== null) {
       const authenticatedUser = getAuthenticatedUser(req);
@@ -672,9 +735,32 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       throw error;
     }
 
+    const [existingSessions] = await connection.execute(
+      `SELECT c.identificador
+       FROM sesion s
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+       WHERE REPLACE(REPLACE(UPPER(v.placas), '-', ''), ' ', '') = ?
+         AND s.estado IN ('activa', 'pendiente_pago')
+         AND s.fecha_hora_vencimiento > NOW()
+       LIMIT 1
+       FOR UPDATE`,
+      [plateLookup]
+    );
+    if (existingSessions.length > 0) {
+      throw httpError(
+        `Esta placa ya tiene una sesión activa en el cajón ${existingSessions[0].identificador}. Finaliza esa sesión antes de registrar otro cajón.`,
+        409
+      );
+    }
+
     const [vehicles] = await connection.execute(
-      'SELECT id_vehiculo, id_usuario FROM vehiculo WHERE placas = ? FOR UPDATE',
-      [normalizedPlates]
+      `SELECT id_vehiculo, id_usuario
+       FROM vehiculo
+       WHERE REPLACE(REPLACE(UPPER(placas), '-', ''), ' ', '') = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [plateLookup]
     );
     let vehicleId;
 
@@ -703,7 +789,7 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       const [vehicleResult] = await connection.execute(
         `INSERT INTO vehiculo (id_usuario, placas, marca, modelo, tipo_vehiculo)
          VALUES (?, ?, ?, ?, ?)`,
-        [rawUserId, normalizedPlates, normalizedMake || null, normalizedModel || null, normalizedVehicleType]
+        [rawUserId, plateLookup, normalizedMake || null, normalizedModel || null, normalizedVehicleType]
       );
       vehicleId = vehicleResult.insertId;
     }
@@ -711,16 +797,21 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     const [sessionResult] = await connection.execute(
       `INSERT INTO sesion
          (id_cajon, id_vehiculo, fecha_hora_inicio, duracion_minutos,
-          fecha_hora_vencimiento, estado)
-       VALUES (?, ?, NOW(), ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 'activa')`,
-      [stall.id_cajon, vehicleId, minutes, minutes]
+          fecha_hora_vencimiento, estado, finalizacion_token_hash)
+       VALUES (?, ?, NOW(), ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE), 'pendiente_pago', ?)`,
+      [stall.id_cajon, vehicleId, minutes, finalizationTokenHash]
     );
     const amount = Number((Number(stall.tarifa_por_hora) * minutes / 60).toFixed(2));
     const [paymentResult] = await connection.execute(
       `INSERT INTO pago
-         (id_sesion, monto, metodo_pago, estado_transaccion, fecha_hora_pago)
-       VALUES (?, ?, ?, 'aprobado', NOW())`,
+         (id_sesion, monto, metodo_pago, estado_transaccion)
+       VALUES (?, ?, ?, 'pendiente')`,
       [sessionResult.insertId, amount, paymentMethod]
+    );
+    const paymentReference = `SPP-${String(paymentResult.insertId).padStart(10, '0')}`;
+    await connection.execute(
+      'UPDATE pago SET referencia = ? WHERE id_pago = ?',
+      [paymentReference, paymentResult.insertId]
     );
     await connection.execute(
       `UPDATE cajon SET estado_actual = 'activo' WHERE id_cajon = ?`,
@@ -730,17 +821,23 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     const [createdSession] = await connection.execute(
       `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
               s.fecha_hora_vencimiento, s.estado,
-              c.identificador, v.placas, p.id_pago, p.monto, p.metodo_pago
+              c.identificador, v.placas, p.id_pago, p.monto, p.metodo_pago,
+              p.estado_transaccion, p.referencia,
+              s.fecha_hora_vencimiento AS fecha_hora_expiracion
        FROM sesion s
        INNER JOIN cajon c ON c.id_cajon = s.id_cajon
        INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
-       INNER JOIN pago p ON p.id_sesion = s.id_sesion
+       INNER JOIN pago p ON p.id_pago = ?
        WHERE s.id_sesion = ?`,
-      [sessionResult.insertId]
+      [paymentResult.insertId, sessionResult.insertId]
     );
 
     await connection.commit();
-    res.status(201).json(createdSession[0]);
+    const sessionResponse = { ...createdSession[0] };
+    if (guestFinalizationToken) {
+      sessionResponse.guest_finalization_token = guestFinalizationToken;
+    }
+    res.status(201).json(sessionResponse);
   } catch (error) {
     console.error(error);
     try {
@@ -750,24 +847,42 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     }
     throw error;
   } finally {
-    connection.release();
+    if (plateLockAcquired) {
+      try {
+        await connection.execute('SELECT RELEASE_LOCK(?)', [plateLockName]);
+      } catch (error) {
+        console.error('No se pudo liberar el bloqueo de la placa:', error);
+        connection.destroy();
+        connectionDestroyed = true;
+      }
+    }
+    if (!connectionDestroyed) {
+      connection.release();
+    }
   }
 }));
 
-
-
-
-router.put('/sesiones/:id/finalizar', requireRole('conductor', 'administrador'), asyncHandler(async (req, res) => {
+router.post('/sesiones/:id/confirmar-pago', asyncHandler(async (req, res) => {
   if (!isPositiveInteger(req.params.id)) {
     return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
   }
+  const authenticatedUser = getAuthenticatedUser(req);
+  if (authenticatedUser && !['conductor', 'administrador'].includes(authenticatedUser.rol)) {
+    return res.status(403).json({ error: 'Tu cuenta no tiene permiso para confirmar pagos.' });
+  }
+  const guestFinalizationToken = (req.body || {}).guest_finalization_token;
+  if (!authenticatedUser && (typeof guestFinalizationToken !== 'string' || !/^[a-f0-9]{64}$/i.test(guestFinalizationToken))) {
+    return res.status(401).json({ error: 'El ticket no autoriza la confirmación de este pago.' });
+  }
 
+  await releaseExpiredSessions();
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
     const [sessions] = await connection.execute(
-      `SELECT s.id_sesion, s.id_cajon, s.estado, s.fecha_hora_vencimiento,
-              v.id_usuario, (s.fecha_hora_vencimiento <= NOW()) AS ya_vencio
+      `SELECT s.id_sesion, s.id_cajon, s.duracion_minutos, s.fecha_hora_vencimiento,
+              s.estado, s.finalizacion_token_hash, v.id_usuario,
+              (s.fecha_hora_vencimiento > NOW()) AS reserva_vigente
        FROM sesion s
        INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
        WHERE s.id_sesion = ?
@@ -778,17 +893,131 @@ router.put('/sesiones/:id/finalizar', requireRole('conductor', 'administrador'),
     if (!session) {
       throw httpError('No se encontró la sesión solicitada.', 404);
     }
-    if (req.authUser.rol === 'conductor' && Number(session.id_usuario) !== req.authUser.id) {
+
+    const isAdmin = authenticatedUser && authenticatedUser.rol === 'administrador';
+    const isSessionOwner = authenticatedUser &&
+      authenticatedUser.rol === 'conductor' &&
+      Number(session.id_usuario) === authenticatedUser.id;
+    const isGuestTicketOwner = session.id_usuario === null &&
+      isValidGuestSessionFinalizationToken(session.finalizacion_token_hash, guestFinalizationToken);
+    if (!isAdmin && !isSessionOwner && !isGuestTicketOwner) {
+      throw httpError('Solo puedes confirmar el pago de tu propia sesión.', 403);
+    }
+    if (session.estado !== 'pendiente_pago' || !Boolean(session.reserva_vigente)) {
+      throw httpError('La reservación de pago ya venció o no está pendiente.', 409);
+    }
+
+    const [payments] = await connection.execute(
+      `SELECT id_pago, monto, metodo_pago, referencia
+       FROM pago
+       WHERE id_sesion = ?
+         AND estado_transaccion = 'pendiente'
+         AND duracion_extension_minutos IS NULL
+       ORDER BY id_pago DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [session.id_sesion]
+    );
+    const payment = payments[0];
+    if (!payment) {
+      throw httpError('No se encontró un pago pendiente para esta sesión.', 409);
+    }
+
+    await connection.execute(
+      `UPDATE sesion
+       SET estado = 'activa',
+           fecha_hora_inicio = NOW(),
+           fecha_hora_vencimiento = DATE_ADD(NOW(), INTERVAL duracion_minutos MINUTE)
+       WHERE id_sesion = ?`,
+      [session.id_sesion]
+    );
+    await connection.execute(
+      `UPDATE pago
+       SET estado_transaccion = 'aprobado', fecha_hora_pago = NOW()
+       WHERE id_pago = ?`,
+      [payment.id_pago]
+    );
+    await connection.execute(
+      `UPDATE cajon SET estado_actual = 'activo' WHERE id_cajon = ?`,
+      [session.id_cajon]
+    );
+    const [confirmedRows] = await connection.execute(
+      `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
+              s.fecha_hora_vencimiento, s.estado, c.identificador,
+              v.placas, p.id_pago, p.monto, p.metodo_pago, p.referencia
+       FROM sesion s
+       INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       INNER JOIN pago p ON p.id_pago = ?
+       WHERE s.id_sesion = ?`,
+      [payment.id_pago, session.id_sesion]
+    );
+    await connection.commit();
+    res.json(confirmedRows[0]);
+  } catch (error) {
+    console.error(error);
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      console.error('No se pudo revertir la confirmación del pago:', rollbackError);
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+router.put('/sesiones/:id/finalizar', asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
+  }
+  const authenticatedUser = getAuthenticatedUser(req);
+  if (authenticatedUser && !['conductor', 'administrador'].includes(authenticatedUser.rol)) {
+    return res.status(403).json({ error: 'Tu cuenta no tiene permiso para finalizar sesiones.' });
+  }
+  const guestFinalizationToken = (req.body || {}).guest_finalization_token;
+  if (!authenticatedUser && (typeof guestFinalizationToken !== 'string' || !/^[a-f0-9]{64}$/i.test(guestFinalizationToken))) {
+    return res.status(401).json({ error: 'El ticket no autoriza la finalización de esta sesión.' });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT s.id_sesion, s.id_cajon, s.estado, s.finalizacion_token_hash, v.id_usuario
+       FROM sesion s
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       WHERE s.id_sesion = ?
+       FOR UPDATE`,
+      [Number(req.params.id)]
+    );
+    const session = sessions[0];
+    if (!session) {
+      throw httpError('No se encontró la sesión solicitada.', 404);
+    }
+    const isAdmin = authenticatedUser && authenticatedUser.rol === 'administrador';
+    const isSessionOwner = authenticatedUser &&
+      authenticatedUser.rol === 'conductor' &&
+      Number(session.id_usuario) === authenticatedUser.id;
+    const validGuestToken = isValidGuestSessionFinalizationToken(
+      session.finalizacion_token_hash,
+      guestFinalizationToken
+    );
+    const isGuestTicketOwner = session.id_usuario === null && validGuestToken;
+    if (!isAdmin && !isSessionOwner && !isGuestTicketOwner) {
       throw httpError('Solo puedes finalizar tus propias sesiones.', 403);
     }
     if (session.estado !== 'activa') {
       throw httpError('La sesión ya no está activa.', 409);
     }
 
-    const nextState = Boolean(session.ya_vencio) ? 'vencida' : 'cancelada';
     await connection.execute(
-      'UPDATE sesion SET estado = ? WHERE id_sesion = ?',
-      [nextState, session.id_sesion]
+      `UPDATE sesion
+       SET estado = 'finalizada',
+           fecha_hora_salida = NOW(),
+           finalizacion_token_hash = NULL
+       WHERE id_sesion = ?`,
+      [session.id_sesion]
     );
     await connection.execute(
       `UPDATE cajon c
@@ -803,8 +1032,17 @@ router.put('/sesiones/:id/finalizar', requireRole('conductor', 'administrador'),
          )`,
       [session.id_cajon]
     );
+    const [finishedSessions] = await connection.execute(
+      'SELECT fecha_hora_salida FROM sesion WHERE id_sesion = ?',
+      [session.id_sesion]
+    );
     await connection.commit();
-    res.json({ id_sesion: session.id_sesion, id_cajon: session.id_cajon, estado: nextState });
+    res.json({
+      id_sesion: session.id_sesion,
+      id_cajon: session.id_cajon,
+      estado: 'finalizada',
+      fecha_hora_salida: finishedSessions[0].fecha_hora_salida
+    });
   } catch (error) {
     console.error(error);
     try {
@@ -863,18 +1101,23 @@ router.post('/sesiones/:id/extender', requireRole('conductor'), asyncHandler(asy
   if (!isPositiveInteger(req.params.id)) {
     return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
   }
-  const minutes = Number((req.body || {}).duracion_minutos);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-    return res.status(400).json({ error: 'La extensión debe ser de 1 a 1440 minutos.' });
+  const body = req.body || {};
+  const minutes = Number(body.duracion_minutos);
+  if (!Number.isInteger(minutes) || ![30, 60, 120, 180].includes(minutes)) {
+    return res.status(400).json({ error: 'Selecciona una duración de extensión válida.' });
+  }
+  const paymentMethod = paymentMethods[String(body.metodo_pago || '').trim().toLowerCase()];
+  if (!paymentMethod || !['tarjeta_simulada', 'efectivo_simulado'].includes(paymentMethod)) {
+    return res.status(400).json({ error: 'Selecciona tarjeta o efectivo como método de pago.' });
   }
 
+  await releaseExpiredSessions();
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
     const [sessions] = await connection.execute(
-      `SELECT s.id_sesion, s.id_cajon, s.estado, s.duracion_minutos,
-              s.fecha_hora_vencimiento, v.id_usuario, z.tarifa_por_hora,
-              (s.fecha_hora_vencimiento > NOW()) AS tiempo_vigente
+      `SELECT s.id_sesion, s.estado, s.fecha_hora_vencimiento, v.id_usuario,
+              z.tarifa_por_hora, (s.fecha_hora_vencimiento > NOW()) AS tiempo_vigente
        FROM sesion s
        INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
        INNER JOIN cajon c ON c.id_cajon = s.id_cajon
@@ -894,42 +1137,121 @@ router.post('/sesiones/:id/extender', requireRole('conductor'), asyncHandler(asy
       throw httpError('Solo puedes extender una sesión que siga activa.', 409);
     }
 
-    const [payments] = await connection.execute(
-      `SELECT metodo_pago
-       FROM pago
-       WHERE id_sesion = ? AND estado_transaccion = 'aprobado'
-       ORDER BY fecha_hora_pago DESC, id_pago DESC
-       LIMIT 1`,
+    await connection.execute(
+      `UPDATE pago
+       SET estado_transaccion = 'rechazado'
+       WHERE id_sesion = ?
+         AND estado_transaccion = 'pendiente'
+         AND duracion_extension_minutos IS NOT NULL`,
       [session.id_sesion]
     );
-    if (payments.length === 0) {
-      throw httpError('No se encontró un pago aprobado para esta sesión.', 409);
+    const amount = Number((Number(session.tarifa_por_hora) * minutes / 60).toFixed(2));
+    const [paymentResult] = await connection.execute(
+      `INSERT INTO pago
+         (id_sesion, monto, metodo_pago, estado_transaccion, duracion_extension_minutos)
+       VALUES (?, ?, ?, 'pendiente', ?)`,
+      [session.id_sesion, amount, paymentMethod, minutes]
+    );
+    const paymentReference = `SPP-${String(paymentResult.insertId).padStart(10, '0')}`;
+    await connection.execute(
+      'UPDATE pago SET referencia = ? WHERE id_pago = ?',
+      [paymentReference, paymentResult.insertId]
+    );
+    const [pendingPayments] = await connection.execute(
+      `SELECT id_pago, monto, metodo_pago, estado_transaccion, referencia,
+              duracion_extension_minutos,
+              DATE_ADD(fecha_hora_creacion, INTERVAL 15 MINUTE) AS fecha_hora_expiracion
+       FROM pago
+       WHERE id_pago = ?`,
+      [paymentResult.insertId]
+    );
+    await connection.commit();
+    res.status(201).json({
+      id_sesion: session.id_sesion,
+      ...pendingPayments[0],
+      monto: Number(pendingPayments[0].monto)
+    });
+  } catch (error) {
+    console.error(error);
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      console.error('Error al crear el pago pendiente de extensión:', rollbackError);
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+router.post('/sesiones/:id/extender/confirmar-pago', requireRole('conductor'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id) || !isPositiveInteger((req.body || {}).id_pago)) {
+    return res.status(400).json({ error: 'Se requieren ids válidos de sesión y pago.' });
+  }
+
+  await releaseExpiredSessions();
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT s.id_sesion, s.duracion_minutos, s.estado, s.fecha_hora_vencimiento,
+              v.id_usuario, (s.fecha_hora_vencimiento > NOW()) AS tiempo_vigente
+       FROM sesion s
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       WHERE s.id_sesion = ?
+       FOR UPDATE`,
+      [Number(req.params.id)]
+    );
+    const session = sessions[0];
+    if (!session) {
+      throw httpError('No se encontró la sesión solicitada.', 404);
+    }
+    if (Number(session.id_usuario) !== req.authUser.id) {
+      throw httpError('Solo puedes extender tus propias sesiones.', 403);
+    }
+    if (session.estado !== 'activa' || !Boolean(session.tiempo_vigente)) {
+      throw httpError('Solo puedes extender una sesión que siga activa.', 409);
     }
 
-    const amount = Number((Number(session.tarifa_por_hora) * minutes / 60).toFixed(2));
+    const [payments] = await connection.execute(
+      `SELECT id_pago, monto, metodo_pago, duracion_extension_minutos
+       FROM pago
+       WHERE id_pago = ?
+         AND id_sesion = ?
+         AND estado_transaccion = 'pendiente'
+         AND duracion_extension_minutos IS NOT NULL
+         AND fecha_hora_creacion > DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+       FOR UPDATE`,
+      [Number(req.body.id_pago), session.id_sesion]
+    );
+    const payment = payments[0];
+    if (!payment) {
+      throw httpError('El pago pendiente de extensión no existe o ya venció.', 409);
+    }
+
     await connection.execute(
       `UPDATE sesion
        SET duracion_minutos = duracion_minutos + ?,
            fecha_hora_vencimiento = DATE_ADD(fecha_hora_vencimiento, INTERVAL ? MINUTE)
        WHERE id_sesion = ?`,
-      [minutes, minutes, session.id_sesion]
+      [payment.duracion_extension_minutos, payment.duracion_extension_minutos, session.id_sesion]
     );
-    const [paymentResult] = await connection.execute(
-      `INSERT INTO pago
-         (id_sesion, monto, metodo_pago, estado_transaccion, fecha_hora_pago)
-       VALUES (?, ?, ?, 'aprobado', NOW())`,
-      [session.id_sesion, amount, payments[0].metodo_pago]
+    await connection.execute(
+      `UPDATE pago
+       SET estado_transaccion = 'aprobado', fecha_hora_pago = NOW()
+       WHERE id_pago = ?`,
+      [payment.id_pago]
     );
     const [updatedRows] = await connection.execute(
       `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
               s.fecha_hora_vencimiento, s.estado, c.identificador,
-              v.placas, p.metodo_pago
+              v.placas, p.id_pago, p.monto, p.metodo_pago
        FROM sesion s
        INNER JOIN cajon c ON c.id_cajon = s.id_cajon
        INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
        INNER JOIN pago p ON p.id_pago = ?
        WHERE s.id_sesion = ?`,
-      [paymentResult.insertId, session.id_sesion]
+      [payment.id_pago, session.id_sesion]
     );
     const [totalRows] = await connection.execute(
       `SELECT COALESCE(SUM(monto), 0) AS monto_total
@@ -940,16 +1262,16 @@ router.post('/sesiones/:id/extender', requireRole('conductor'), asyncHandler(asy
     await connection.commit();
     res.json({
       ...updatedRows[0],
-      monto: amount,
+      monto: Number(payment.monto),
       monto_total: Number(totalRows[0].monto_total),
-      duracion_agregada_minutos: minutes
+      duracion_agregada_minutos: Number(payment.duracion_extension_minutos)
     });
   } catch (error) {
     console.error(error);
     try {
       await connection.rollback();
     } catch (rollbackError) {
-      console.error('Error al revertir la extensión de sesión:', rollbackError);
+      console.error('Error al confirmar el pago de extensión:', rollbackError);
     }
     throw error;
   } finally {
@@ -1029,15 +1351,26 @@ const getAdminRecords = asyncHandler(async (req, res) => {
          ORDER BY p2.fecha_hora_pago DESC, p2.id_pago DESC
          LIMIT 1
        )
-     ORDER BY s.fecha_hora_inicio DESC`
+     ORDER BY s.fecha_hora_inicio DESC, s.id_sesion DESC`
   );
   const [incidencias] = await pool.execute(
-    `SELECT i.id_incidencia, c.identificador AS cajon, u.nombre AS inspector,
+    `SELECT i.id_incidencia, c.identificador AS cajon, v.placas, u.nombre AS inspector,
             i.tipo, i.descripcion, i.fecha_hora, i.estado
      FROM incidencia i
      INNER JOIN cajon c ON c.id_cajon = i.id_cajon
      INNER JOIN usuario u ON u.id_usuario = i.id_inspector
-     ORDER BY i.fecha_hora DESC`
+     LEFT JOIN sesion s
+       ON s.id_sesion = (
+         SELECT s2.id_sesion
+         FROM sesion s2
+         WHERE s2.id_cajon = i.id_cajon
+           AND s2.fecha_hora_inicio <= i.fecha_hora
+           AND s2.fecha_hora_vencimiento >= i.fecha_hora
+         ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
+         LIMIT 1
+       )
+     LEFT JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+     ORDER BY i.fecha_hora DESC, i.id_incidencia DESC`
   );
   res.json({
     resumen: {
@@ -1050,6 +1383,70 @@ const getAdminRecords = asyncHandler(async (req, res) => {
     incidencias
   });
 });
+
+router.get('/admin/inspectores', requireRole('administrador'), asyncHandler(async (req, res) => {
+  const [inspectors] = await pool.execute(
+    `SELECT id_usuario, nombre, correo, estado, fecha_registro
+     FROM usuario
+     WHERE rol = 'inspector'
+     ORDER BY fecha_registro DESC, id_usuario DESC`
+  );
+  res.json(inspectors);
+}));
+
+router.post('/admin/inspectores', requireRole('administrador'), asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const name = typeof body.nombre === 'string' ? body.nombre.trim() : '';
+  const email = typeof body.correo === 'string' ? body.correo.trim().toLowerCase() : '';
+  const password = typeof body.contrasena === 'string' ? body.contrasena : '';
+  if (
+    !name ||
+    name.length > 100 ||
+    !email ||
+    email.length > 120 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  ) {
+    return res.status(400).json({
+      error: 'Ingresa nombre y correo válido.'
+    });
+  }
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({
+      error: 'La contraseña debe tener mínimo 8 caracteres.'
+    });
+  }
+
+  const [existingUsers] = await pool.execute(
+    'SELECT id_usuario FROM usuario WHERE LOWER(TRIM(correo)) = ? LIMIT 1',
+    [email]
+  );
+  if (existingUsers.length > 0) {
+    throw httpError(emailAlreadyRegisteredMessage, 409);
+  }
+
+  const passwordHash = await hashPassword(password);
+  let result;
+  try {
+    [result] = await pool.execute(
+      `INSERT INTO usuario (nombre, correo, contrasena_hash, rol, estado)
+       VALUES (?, ?, ?, 'inspector', 'activo')`,
+      [name, email, passwordHash]
+    );
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      throw httpError(emailAlreadyRegisteredMessage, 409);
+    }
+    throw error;
+  }
+
+  res.status(201).json({
+    id_usuario: result.insertId,
+    nombre: name,
+    correo: email,
+    rol: 'inspector',
+    estado: 'activo'
+  });
+}));
 
 router.get(['/admin/registros', '/reportes'], requireRole('administrador'), getAdminRecords);
 

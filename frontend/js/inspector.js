@@ -13,6 +13,7 @@
   const statusLabels = {
     disponible: { label: 'Disponible', className: 'available', counter: 'available' },
     activo: { label: 'Activo', className: 'active', counter: 'active' },
+    pendiente_pago: { label: 'Pago pendiente', className: 'pending', counter: 'pending' },
     por_vencer: { label: 'Por vencer', className: 'warning', counter: 'warning' },
     vencido: { label: 'Vencido', className: 'expired', counter: 'expired' }
   };
@@ -23,6 +24,13 @@
   };
   let sessions = [];
   let refreshTimer = null;
+
+  function setIncidentMessage(text, kind) {
+    incidentMessage.textContent = text;
+    incidentMessage.classList.toggle('is-error', kind === 'error');
+    incidentMessage.classList.toggle('is-info', kind === 'info');
+    incidentMessage.classList.toggle('is-success', kind === 'success');
+  }
 
   function formatDate(value) {
     const date = new Date(value);
@@ -43,9 +51,12 @@
     return `${Math.floor(value / 60)} h ${value % 60} min restantes`;
   }
 
-  function appendEmptyState(parent, text) {
+  function appendEmptyState(parent, text, isError) {
     const empty = document.createElement('p');
     empty.className = 'empty-state';
+    if (isError) {
+      empty.classList.add('is-error');
+    }
     empty.textContent = text;
     parent.appendChild(empty);
   }
@@ -81,7 +92,7 @@
   }
 
   function renderSessions() {
-    const counts = { available: 0, active: 0, warning: 0, expired: 0 };
+    const counts = { available: 0, active: 0, pending: 0, warning: 0, expired: 0 };
     stallGrid.replaceChildren();
 
     sessions.forEach(function (session) {
@@ -117,6 +128,7 @@
 
     document.getElementById('count-available').textContent = counts.available;
     document.getElementById('count-active').textContent = counts.active;
+    document.getElementById('count-pending').textContent = counts.pending;
     document.getElementById('count-warning').textContent = counts.warning;
     document.getElementById('count-expired').textContent = counts.expired;
     populateIncidentStalls();
@@ -127,15 +139,13 @@
       sessions = await api.getInspectorSessions();
       renderSessions();
       if (showError) {
-        incidentMessage.textContent = '';
+        setIncidentMessage('', '');
       }
     } catch (error) {
-      if (showError) {
-        incidentMessage.textContent = `No se pudo actualizar el monitoreo: ${error.message}`;
-      }
+      setIncidentMessage(`No se pudo actualizar el monitoreo: ${error.message}`, 'error');
       if (sessions.length === 0) {
         stallGrid.replaceChildren();
-        appendEmptyState(stallGrid, 'No fue posible cargar los cajones.');
+        appendEmptyState(stallGrid, 'No fue posible cargar los cajones.', true);
       }
     }
   }
@@ -147,12 +157,12 @@
     const submitButton = incidentForm.querySelector('[type="submit"]');
 
     if (!stallId) {
-      incidentMessage.textContent = 'Selecciona un cajón para registrar la incidencia.';
+      setIncidentMessage('Selecciona un cajón para registrar la incidencia.', 'error');
       return;
     }
 
     submitButton.disabled = true;
-    incidentMessage.textContent = 'Guardando incidencia…';
+    setIncidentMessage('Guardando incidencia…', 'info');
     try {
       const incident = await api.createIncident({
         id_cajon: stallId,
@@ -160,11 +170,11 @@
         tipo: incidentTypes[selectedType],
         descripcion: document.getElementById('incident-notes').value.trim() || null
       });
-      incidentMessage.textContent = `Incidencia #${incident.id_incidencia} registrada.`;
+      setIncidentMessage(`Incidencia #${incident.id_incidencia} registrada.`, 'success');
       document.getElementById('incident-notes').value = '';
       await loadSessions(false);
     } catch (error) {
-      incidentMessage.textContent = `No se pudo registrar: ${error.message}`;
+      setIncidentMessage(`No se pudo registrar: ${error.message}`, 'error');
     } finally {
       submitButton.disabled = false;
     }
