@@ -5,9 +5,9 @@ Prototipo de parquímetro digital y gestión de estacionamiento urbano para San 
 ## Vistas
 
 - `index.html`: acceso rápido a la vista del conductor.
-- `frontend/conductor.html`: selección de cajón, captura del vehículo, pago demostrativo y ampliación de tiempo.
+- `frontend/conductor.html`: selección de cajón, captura del vehículo, escáner QR, pago demostrativo, ampliación de tiempo e historial.
 - `frontend/inspector.html`: estado de cajones e incidencias.
-- `frontend/administrador.html`: tarifas, alta de cajones, QR y reportes.
+- `frontend/administrador.html`: tarifas, alta de cajones, QR, sesiones, incidencias y reportes.
 
 La demostración del frontend guarda sesiones, pagos, cajones y reportes en `localStorage` del mismo navegador. Abre las vistas desde el mismo origen (por ejemplo, sirviendo la carpeta con un servidor local) para sincronizar cambios entre pestañas. El QR del panel de administración utiliza QRCode.js desde CDN y requiere conexión a internet. Los pagos son simulados y no procesan dinero.
 
