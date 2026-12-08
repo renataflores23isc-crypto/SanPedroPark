@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>Inspector | San Pedro Park</title>
-  <link rel="stylesheet" href="css/estilosCorregido.css?v=responsive-unification-4">
+  <link rel="stylesheet" href="css/estilosCorregido.css?v=incident-cycle-1">
   <script src="js/auth.js"></script>
 </head>
 <body>
@@ -58,10 +58,24 @@
           <div class="field full"><div class="actions"><button type="submit">Guardar incidencia</button><span id="incident-message" class="feedback-message" role="status" aria-live="polite"></span></div></div>
         </form>
       </section>
+      <section class="card inspector-incidents" aria-labelledby="assigned-incidents-heading">
+        <div class="card-heading">
+          <span class="heading-icon" aria-hidden="true">!</span>
+          <div>
+            <h2 id="assigned-incidents-heading">Incidencias asignadas a mí</h2>
+            <p>Atiende los reportes que te asignó el administrador y consulta los que ya resolviste.</p>
+          </div>
+        </div>
+        <p id="assigned-incidents-message" class="feedback-message" role="status" aria-live="polite"></p>
+        <h3>En proceso <span id="assigned-incidents-count" class="incident-count">0</span></h3>
+        <div id="assigned-incidents-list" class="assigned-incidents-list" aria-live="polite"></div>
+        <h3>Resueltas recientemente</h3>
+        <div id="resolved-incidents-list" class="resolved-incidents-list" aria-live="polite"></div>
+      </section>
     </div>
   </main>
   <footer class="footer">Monitoreo e incidencias conectados a la API de San Pedro Park.</footer>
   <script src="js/api.js"></script>
-  <script src="js/inspector.js?v=payment-flow-1"></script>
+  <script src="js/inspector.js?v=incident-cycle-1"></script>
 </body>
 </html>

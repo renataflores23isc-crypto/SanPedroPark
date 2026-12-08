@@ -10,6 +10,9 @@
   const incidentStall = document.getElementById('incident-stall');
   const incidentForm = document.getElementById('incident-form');
   const incidentMessage = document.getElementById('incident-message');
+  const assignedIncidentsList = document.getElementById('assigned-incidents-list');
+  const resolvedIncidentsList = document.getElementById('resolved-incidents-list');
+  const assignedIncidentsMessage = document.getElementById('assigned-incidents-message');
   const statusLabels = {
     disponible: { label: 'Disponible', className: 'available', counter: 'available' },
     activo: { label: 'Activo', className: 'active', counter: 'active' },
@@ -24,6 +27,7 @@
   };
   let sessions = [];
   let refreshTimer = null;
+  let incidentRefreshTimer = null;
 
   function setIncidentMessage(text, kind) {
     incidentMessage.textContent = text;
@@ -59,6 +63,104 @@
     }
     empty.textContent = text;
     parent.appendChild(empty);
+  }
+
+  function setAssignedIncidentsMessage(text, kind) {
+    assignedIncidentsMessage.textContent = text;
+    assignedIncidentsMessage.classList.toggle('is-error', kind === 'error');
+    assignedIncidentsMessage.classList.toggle('is-info', kind === 'info');
+    assignedIncidentsMessage.classList.toggle('is-success', kind === 'success');
+  }
+
+  function incidentTypeLabel(type) {
+    const labels = {
+      tiempo_vencido: 'Tiempo vencido',
+      ocupacion_sin_pago: 'Estacionamiento sin pago',
+      otro: 'Obstrucción'
+    };
+    return labels[type] || type || 'Incidencia';
+  }
+
+  function renderAssignedIncidents(incidents) {
+    const assigned = incidents.filter(function (incident) {
+      return incident.estado === 'en_proceso';
+    });
+    const resolved = incidents.filter(function (incident) {
+      return incident.estado === 'resuelta';
+    });
+    document.getElementById('assigned-incidents-count').textContent = assigned.length;
+    assignedIncidentsList.replaceChildren();
+    resolvedIncidentsList.replaceChildren();
+
+    if (assigned.length === 0) {
+      appendEmptyState(assignedIncidentsList, 'No tienes incidencias pendientes de atención.');
+    } else {
+      assigned.forEach(function (incident) {
+        const card = document.createElement('article');
+        card.className = 'assigned-incident-card';
+        card.dataset.incidentCard = String(incident.id_incidencia);
+        const heading = document.createElement('div');
+        heading.className = 'assigned-incident-heading';
+        const title = document.createElement('h4');
+        title.textContent = `Cajón ${incident.cajon || incident.id_cajon} · ${incidentTypeLabel(incident.tipo)}`;
+        const folio = document.createElement('span');
+        folio.className = 'pill warning';
+        folio.textContent = `#${incident.id_incidencia}`;
+        heading.append(title, folio);
+        const description = document.createElement('p');
+        description.className = 'assigned-incident-description';
+        description.textContent = incident.descripcion || 'Sin descripción adicional.';
+        const reporter = document.createElement('p');
+        reporter.className = 'assigned-incident-meta';
+        reporter.textContent = `Reportada por: ${incident.reportado_por || 'Inspector no disponible'} · ${formatDate(incident.fecha_hora)}`;
+        const label = document.createElement('label');
+        label.htmlFor = `resolution-notes-${incident.id_incidencia}`;
+        label.textContent = 'Observación de resolución (opcional)';
+        const notes = document.createElement('textarea');
+        notes.id = label.htmlFor;
+        notes.rows = 2;
+        notes.maxLength = 500;
+        notes.dataset.resolutionNotes = '';
+        notes.placeholder = 'Describe brevemente la atención realizada';
+        const resolveButton = document.createElement('button');
+        resolveButton.type = 'button';
+        resolveButton.dataset.resolveIncident = String(incident.id_incidencia);
+        resolveButton.textContent = 'Marcar como atendida / Liberar';
+        card.append(heading, description, reporter, label, notes, resolveButton);
+        assignedIncidentsList.appendChild(card);
+      });
+    }
+
+    if (resolved.length === 0) {
+      appendEmptyState(resolvedIncidentsList, 'Todavía no tienes incidencias resueltas.');
+    } else {
+      resolved.slice(0, 10).forEach(function (incident) {
+        const item = document.createElement('article');
+        item.className = 'resolved-incident-item';
+        const title = document.createElement('strong');
+        title.textContent = `Cajón ${incident.cajon || incident.id_cajon} · ${incidentTypeLabel(incident.tipo)}`;
+        const details = document.createElement('span');
+        details.textContent = [
+          `#${incident.id_incidencia}`,
+          incident.resolucion_notas ? `Nota: ${incident.resolucion_notas}` : 'Sin observación',
+          `Resuelta: ${formatDate(incident.fecha_resolucion)}`
+        ].join(' · ');
+        item.append(title, details);
+        resolvedIncidentsList.appendChild(item);
+      });
+    }
+  }
+
+  async function loadAssignedIncidents() {
+    try {
+      const incidents = await api.getInspectorIncidents();
+      renderAssignedIncidents(incidents);
+      setAssignedIncidentsMessage('', '');
+      return true;
+    } catch (error) {
+      setAssignedIncidentsMessage(`No se pudieron cargar las incidencias asignadas: ${error.message}`, 'error');
+      return false;
+    }
   }
 
   function populateIncidentStalls() {
@@ -166,7 +268,6 @@
     try {
       const incident = await api.createIncident({
         id_cajon: stallId,
-        id_inspector: inspector.id,
         tipo: incidentTypes[selectedType],
         descripcion: document.getElementById('incident-notes').value.trim() || null
       });
@@ -180,12 +281,42 @@
     }
   });
 
+  assignedIncidentsList.addEventListener('click', async function (event) {
+    const button = event.target.closest('[data-resolve-incident]');
+    if (!button) {
+      return;
+    }
+    const card = button.closest('[data-incident-card]');
+    const notes = card.querySelector('[data-resolution-notes]').value.trim();
+    if (notes.length > 500) {
+      setAssignedIncidentsMessage('La observación no debe exceder 500 caracteres.', 'error');
+      return;
+    }
+
+    button.disabled = true;
+    setAssignedIncidentsMessage('Guardando resolución…', 'info');
+    try {
+      await api.resolveIncident(button.dataset.resolveIncident, notes);
+      if (await loadAssignedIncidents()) {
+        setAssignedIncidentsMessage(`Incidencia #${button.dataset.resolveIncident} marcada como atendida.`, 'success');
+      }
+    } catch (error) {
+      setAssignedIncidentsMessage(`No se pudo resolver la incidencia: ${error.message}`, 'error');
+      button.disabled = false;
+    }
+  });
+
   loadSessions(true);
+  loadAssignedIncidents();
   refreshTimer = window.setInterval(function () {
     loadSessions(true);
+  }, 30000);
+  incidentRefreshTimer = window.setInterval(function () {
+    loadAssignedIncidents();
   }, 30000);
 
   window.addEventListener('beforeunload', function () {
     window.clearInterval(refreshTimer);
+    window.clearInterval(incidentRefreshTimer);
   });
 })();

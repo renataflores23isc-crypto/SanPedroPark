@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>Administrador | San Pedro Park</title>
-  <link rel="stylesheet" href="css/estilosCorregido.css?v=responsive-unification-4">
+  <link rel="stylesheet" href="css/estilosCorregido.css?v=incident-cycle-1">
   <script src="js/auth.js"></script>
 </head>
 <body>
@@ -116,12 +116,12 @@
         <section class="card">
           <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 8v4m0 4h.01"/></svg></span><div><h2>Incidencias registradas</h2><p>Reportes capturados por el equipo de inspección.</p></div></div>
           <div class="table-filters" aria-label="Filtros de incidencias">
-            <div class="field"><label for="incidents-search">Placa, cajón o folio</label><input id="incidents-search" type="search" placeholder="Buscar incidencias…"></div>
+            <div class="field"><label for="incidents-search">Cajón, placa, inspector o folio</label><input id="incidents-search" type="search" placeholder="Buscar incidencias…"></div>
             <div class="field"><label for="incidents-date">Fecha</label><input id="incidents-date" type="date"></div>
             <button type="button" class="secondary clear-filters" id="incidents-clear-filters">Limpiar filtros</button>
           </div>
           <div class="table-wrap"><table>
-            <thead><tr><th>Folio</th><th>Cajón</th><th>Placas</th><th>Tipo</th><th>Notas</th><th>Fecha</th></tr></thead>
+            <thead><tr><th>Folio</th><th>Cajón</th><th>Placas</th><th>Tipo</th><th>Notas</th><th>Fecha</th><th>Reportada por</th><th>Asignada a</th><th>Estado / resolución</th></tr></thead>
             <tbody id="incidents-body"></tbody>
           </table></div>
           <nav class="pagination-controls" id="incidents-pagination" aria-label="Paginación de incidencias">
@@ -151,6 +151,6 @@
   <footer class="footer">Panel de demostración; los pagos e ingresos no representan transacciones reales.</footer>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="js/api.js"></script>
-  <script src="js/admin.js"></script>
+  <script src="js/admin.js?v=incident-cycle-1"></script>
 </body>
 </html>

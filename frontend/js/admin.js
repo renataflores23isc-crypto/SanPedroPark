@@ -24,8 +24,11 @@
   const adminTabs = Array.from(document.querySelectorAll('.admin-tab'));
   const duplicateEmailMessage = 'Este correo electrónico ya está registrado. Usa uno diferente.';
   const duplicateStallMessage = 'El identificador del cajón o el código QR ya está registrado.';
+  const personNamePattern = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]+$/;
   let stalls = [];
+  let inspectors = [];
   let inspectorEmailIsDuplicate = false;
+  let incidentRefreshTimer = null;
 
   function activateAdminTab(selectedTab, focusTab) {
     adminTabs.forEach(function (tab) {
@@ -190,6 +193,9 @@
         incident.tipo,
         incident.type,
         incident.descripcion,
+        incident.reportado_por,
+        incident.inspector_asignado,
+        incident.estado,
         incident.inspector
       ], searchText) && (!dateFilter || localDateKey(incident.fecha_hora) === dateFilter);
     });
@@ -218,7 +224,7 @@
 
   function renderIncidents() {
     const incidents = filteredIncidents();
-    renderPagination(incidents, incidentsPage, incidentsBody, 'No hay incidencias para estos filtros.', 6, function (incident) {
+    renderPagination(incidents, incidentsPage, incidentsBody, 'No hay incidencias para estos filtros.', 9, function (incident) {
       const row = document.createElement('tr');
       appendCell(row, `#${incident.id_incidencia}`);
       appendCell(row, incident.cajon);
@@ -226,6 +232,66 @@
       appendCell(row, incident.type || incident.tipo);
       appendCell(row, incident.descripcion);
       appendCell(row, formatDate(incident.fecha_hora));
+      appendCell(row, incident.reportado_por || incident.inspector);
+
+      const assignedCell = document.createElement('td');
+      if (incident.estado === 'resuelta') {
+        assignedCell.textContent = incident.inspector_asignado || 'Inspector no disponible';
+      } else {
+        const select = document.createElement('select');
+        select.className = 'incident-assignee-select';
+        select.dataset.incidentAssignee = String(incident.id_incidencia);
+        select.setAttribute('aria-label', `Asignar incidencia #${incident.id_incidencia} a un inspector`);
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Selecciona inspector';
+        select.appendChild(placeholder);
+        inspectors.filter(function (inspector) {
+          return inspector.estado === 'activo';
+        }).forEach(function (inspector) {
+          const option = document.createElement('option');
+          option.value = String(inspector.id_usuario);
+          option.textContent = inspector.nombre;
+          select.appendChild(option);
+        });
+        if (incident.id_inspector_asignado && inspectors.some(function (inspector) {
+          return String(inspector.id_usuario) === String(incident.id_inspector_asignado) &&
+            inspector.estado === 'activo';
+        })) {
+          select.value = String(incident.id_inspector_asignado);
+        }
+        select.disabled = inspectors.every(function (inspector) {
+          return inspector.estado !== 'activo';
+        });
+        const assignButton = document.createElement('button');
+        assignButton.type = 'button';
+        assignButton.className = 'secondary incident-assign-button';
+        assignButton.dataset.assignIncident = String(incident.id_incidencia);
+        assignButton.textContent = 'Asignar';
+        assignButton.disabled = select.disabled;
+        assignedCell.append(select, assignButton);
+      }
+      row.appendChild(assignedCell);
+
+      const stateCell = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = `pill ${incident.estado === 'resuelta' ? 'active' : incident.estado === 'en_proceso' ? 'warning' : ''}`.trim();
+      badge.textContent = incident.estado === 'resuelta'
+        ? 'Resuelta / Atendida'
+        : incident.estado === 'en_proceso'
+          ? `En atención (${incident.inspector_asignado || 'Inspector'})`
+          : 'Pendiente de asignar';
+      stateCell.appendChild(badge);
+      if (incident.estado === 'resuelta') {
+        const resolution = document.createElement('small');
+        resolution.className = 'incident-resolution-detail';
+        resolution.textContent = [
+          incident.resolucion_notas ? `Nota: ${incident.resolucion_notas}` : '',
+          incident.fecha_resolucion ? `Atendida: ${formatDate(incident.fecha_resolucion)}` : ''
+        ].filter(Boolean).join(' · ');
+        stateCell.appendChild(resolution);
+      }
+      row.appendChild(stateCell);
       incidentsBody.appendChild(row);
     }, 'incidents');
   }
@@ -248,6 +314,12 @@
     renderRecords(data);
   }
 
+  async function loadIncidents() {
+    records.incidencias = await api.getIncidents();
+    document.getElementById('incident-count').textContent = records.incidencias.length;
+    renderIncidents();
+  }
+
   function setInspectorFieldError(input, errorText, showEmptyError) {
     const error = document.getElementById(`${input.id}-error`);
     const hasValue = Boolean(input.value.trim());
@@ -259,12 +331,17 @@
     return !shouldShow;
   }
 
+  function sanitizeNameInput(input) {
+    input.value = input.value.replace(/[^A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]/g, '');
+  }
+
   function validateInspectorForm(showEmptyErrors) {
     const name = document.getElementById('inspector-name');
     const email = document.getElementById('inspector-email');
     const password = document.getElementById('inspector-password');
     const passwordConfirm = document.getElementById('inspector-password-confirm');
-    const nameValid = name.value.trim().length > 0 && name.value.trim().length <= 100;
+    const normalizedName = name.value.trim();
+    const nameValid = personNamePattern.test(normalizedName) && normalizedName.length <= 100;
     const emailValid = email.value.trim().length <= 120 &&
       /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim());
     const emailError = !emailValid
@@ -273,7 +350,7 @@
     const passwordValid = password.value.length >= 8 && password.value.length <= 128;
     const passwordsMatch = password.value === passwordConfirm.value;
     const confirmationProvided = passwordConfirm.value.length > 0;
-    setInspectorFieldError(name, nameValid ? '' : 'Ingresa el nombre completo del inspector.', showEmptyErrors);
+    setInspectorFieldError(name, nameValid ? '' : 'El nombre solo debe contener letras y espacios.', showEmptyErrors);
     setInspectorFieldError(email, emailError, showEmptyErrors);
     setInspectorFieldError(password, passwordValid ? '' : 'La contraseña debe tener mínimo 8 caracteres.', showEmptyErrors);
     setInspectorFieldError(
@@ -295,9 +372,6 @@
       const error = document.getElementById(`${id}-error`);
       error.textContent = '';
       error.hidden = true;
-    });
-    document.getElementById('inspector-password-confirm').addEventListener('blur', function () {
-      validateInspectorForm(false);
     });
   }
 
@@ -328,8 +402,9 @@
   }
 
   async function loadInspectors() {
-    const inspectors = await api.getAdminInspectors();
+    inspectors = await api.getAdminInspectors();
     renderInspectors(inspectors);
+    renderIncidents();
   }
 
   function selectedStall() {
@@ -524,9 +599,15 @@
       if (id === 'inspector-email') {
         inspectorEmailIsDuplicate = false;
       }
+      if (id === 'inspector-name') {
+        sanitizeNameInput(document.getElementById(id));
+      }
       validateInspectorForm(false);
       setFeedback(inspectorFormMessage, '', '');
     });
+  });
+  document.getElementById('inspector-password-confirm').addEventListener('blur', function () {
+    validateInspectorForm(false);
   });
   inspectorForm.addEventListener('submit', async function (event) {
     event.preventDefault();
@@ -568,6 +649,9 @@
   Promise.all([
     loadRecords().catch(function (error) {
       showMessage(`No se pudieron cargar los registros: ${error.message}`, 'error');
+    }),
+    loadIncidents().catch(function (error) {
+      showMessage(`No se pudieron cargar las incidencias: ${error.message}`, 'error');
     }),
     loadStalls().catch(function (error) {
       showMessage(`No se pudieron cargar los cajones: ${error.message}`, 'error');
@@ -622,5 +706,45 @@
   document.getElementById('incidents-next').addEventListener('click', function () {
     incidentsPage.current += 1;
     renderIncidents();
+  });
+
+  incidentsBody.addEventListener('click', async function (event) {
+    const button = event.target.closest('[data-assign-incident]');
+    if (!button) {
+      return;
+    }
+    const row = button.closest('tr');
+    const inspectorSelect = row.querySelector('[data-incident-assignee]');
+    if (!inspectorSelect.value) {
+      showMessage('Selecciona un inspector activo antes de asignar la incidencia.', 'error');
+      inspectorSelect.focus();
+      return;
+    }
+
+    button.disabled = true;
+    try {
+      await api.assignIncident(button.dataset.assignIncident, Number(inspectorSelect.value));
+    } catch (error) {
+      showMessage(`No se pudo asignar la incidencia: ${error.message}`, 'error');
+      button.disabled = false;
+      return;
+    }
+
+    showMessage(`Incidencia #${button.dataset.assignIncident} asignada a ${inspectorSelect.selectedOptions[0].textContent}.`, 'success');
+    try {
+      await loadIncidents();
+    } catch (error) {
+      showMessage(`Incidencia asignada, pero no se pudo actualizar la lista: ${error.message}`, 'error');
+      button.disabled = false;
+    }
+  });
+
+  incidentRefreshTimer = window.setInterval(function () {
+    loadIncidents().catch(function (error) {
+      showMessage(`No se pudieron actualizar las incidencias: ${error.message}`, 'error');
+    });
+  }, 15000);
+  window.addEventListener('beforeunload', function () {
+    window.clearInterval(incidentRefreshTimer);
   });
 })();

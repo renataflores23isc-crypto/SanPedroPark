@@ -164,6 +164,7 @@
     const registerPlateError = document.getElementById('auth-register-plate-error');
     const duplicateEmailMessage = 'Este correo electrónico ya está registrado. Usa uno diferente.';
     const platePattern = /^(?:[A-Z]{3}-?\d{3}-?[A-Z]|[A-Z]{2}-?\d{4}-?[A-Z]|[A-Z]-?\d{3}-?[A-Z]{2})$/;
+    const personNamePattern = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]+$/;
     const loginTab = document.getElementById('auth-login-tab');
     const registerTab = document.getElementById('auth-register-tab');
     let lastFocusedElement = null;
@@ -180,9 +181,13 @@
       return !shouldShow;
     }
 
+    function sanitizeNameInput(input) {
+      input.value = input.value.replace(/[^A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]/g, '');
+    }
+
     function validateRegistrationForm(showEmptyErrors) {
-      const nameValid = registerNameInput.value.trim().length > 0 &&
-        registerNameInput.value.trim().length <= 100;
+      const name = registerNameInput.value.trim();
+      const nameValid = personNamePattern.test(name) && name.length <= 100;
       const emailValid = registerEmailInput.value.trim().length <= 120 &&
         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(registerEmailInput.value.trim());
       const passwordValid = registerPasswordInput.value.length >= 8 &&
@@ -195,7 +200,7 @@
       setAuthFieldError(
         registerNameInput,
         registerNameError,
-        nameValid ? '' : 'Ingresa tu nombre completo.',
+        nameValid ? '' : 'El nombre solo debe contener letras y espacios.',
         showEmptyErrors
       );
       setAuthFieldError(
@@ -426,6 +431,7 @@
       validateRegistrationForm(false);
     });
     registerNameInput.addEventListener('input', function () {
+      sanitizeNameInput(registerNameInput);
       validateRegistrationForm(false);
     });
     registerEmailInput.addEventListener('input', function () {

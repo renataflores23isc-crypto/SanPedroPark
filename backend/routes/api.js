@@ -11,6 +11,7 @@ const authSigningKey = crypto.randomBytes(32);
 const mexicanPlatePattern = /^(?:[A-Z]{3}-?\d{3}-?[A-Z]|[A-Z]{2}-?\d{4}-?[A-Z]|[A-Z]-?\d{3}-?[A-Z]{2})$/;
 const plateFormatError = 'Formato de placa inválido. Usa un formato mexicano válido como ABC-123-A o AB-1234-A.';
 const emailAlreadyRegisteredMessage = 'Este correo electrónico ya está registrado. Usa uno diferente.';
+const personNamePattern = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]+$/;
 const vehicleDescriptionPattern = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+(?:[ -][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+)*$/;
 const vehicleTypes = ['Carro', 'Camioneta', 'Moto'];
 const parkingDurationsMinutes = [60, 120, 180, 240, 300, 360, 480, 720, 1440];
@@ -41,6 +42,28 @@ const incidentTypes = {
   obstruccion: 'otro',
   obstrucción: 'otro'
 };
+
+const incidentDetailsSql = `
+  SELECT i.id_incidencia, i.id_cajon, i.id_inspector, reporter.nombre AS reportado_por,
+         reporter.nombre AS inspector, i.id_inspector_asignado,
+         assigned.nombre AS inspector_asignado, assigned.estado AS inspector_asignado_estado,
+         c.identificador AS cajon, v.placas, i.tipo, i.descripcion, i.fecha_hora, i.estado,
+         i.resolucion_notas, i.fecha_resolucion
+  FROM incidencia i
+  INNER JOIN cajon c ON c.id_cajon = i.id_cajon
+  LEFT JOIN usuario reporter ON reporter.id_usuario = i.id_inspector
+  LEFT JOIN usuario assigned ON assigned.id_usuario = i.id_inspector_asignado
+  LEFT JOIN sesion s
+    ON s.id_sesion = (
+      SELECT s2.id_sesion
+      FROM sesion s2
+      WHERE s2.id_cajon = i.id_cajon
+        AND s2.fecha_hora_inicio <= i.fecha_hora
+        AND s2.fecha_hora_vencimiento >= i.fecha_hora
+      ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
+      LIMIT 1
+    )
+  LEFT JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo`;
 
 function httpError(message, status) {
   const error = new Error(message);
@@ -174,9 +197,12 @@ router.post('/auth/registro', asyncHandler(async (req, res) => {
   const rawPlate = body.placa;
   const plate = typeof rawPlate === 'string' ? rawPlate.trim().toUpperCase() : '';
 
+  if (!personNamePattern.test(name) || name.length > 100) {
+    return res.status(400).json({
+      error: 'El nombre solo debe contener letras y espacios.'
+    });
+  }
   if (
-    !name ||
-    name.length > 100 ||
     !email ||
     email.length > 120 ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
@@ -360,6 +386,7 @@ router.get('/vehiculos/usuario/:id', requireRole('conductor'), asyncHandler(asyn
 }));
 
 router.get('/sesiones/usuario/:id', requireRole('conductor'), asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   if (!isPositiveInteger(req.params.id)) {
     return res.status(400).json({ error: 'El id de usuario debe ser un entero positivo.' });
   }
@@ -370,10 +397,11 @@ router.get('/sesiones/usuario/:id', requireRole('conductor'), asyncHandler(async
   await releaseExpiredSessions();
   const [rows] = await pool.execute(
     `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
-            s.fecha_hora_vencimiento, s.estado,
+            s.fecha_hora_salida, s.fecha_hora_vencimiento, s.estado,
             (s.estado = 'activa' AND s.fecha_hora_vencimiento > NOW()) AS puede_extender,
             c.identificador AS cajon, v.placas, v.marca, v.modelo, v.tipo_vehiculo,
-            p.id_pago, p.monto, p.metodo_pago, p.estado_transaccion, p.fecha_hora_pago
+            p.id_pago, p.monto, p.metodo_pago, p.estado_transaccion,
+            p.fecha_hora_pago, p.referencia, p.duracion_extension_minutos
      FROM sesion s
      INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
      INNER JOIN cajon c ON c.id_cajon = s.id_cajon
@@ -397,6 +425,7 @@ router.get('/sesiones/usuario/:id', requireRole('conductor'), asyncHandler(async
         tipo_vehiculo: row.tipo_vehiculo,
         duracion_minutos: row.duracion_minutos,
         fecha_hora_inicio: row.fecha_hora_inicio,
+        fecha_hora_salida: row.fecha_hora_salida,
         fecha_hora_vencimiento: row.fecha_hora_vencimiento,
         estado: row.estado,
         puede_extender: Boolean(row.puede_extender),
@@ -415,11 +444,62 @@ router.get('/sesiones/usuario/:id', requireRole('conductor'), asyncHandler(async
         monto: amount,
         metodo_pago: row.metodo_pago,
         estado_transaccion: row.estado_transaccion,
-        fecha_hora_pago: row.fecha_hora_pago
+        fecha_hora_pago: row.fecha_hora_pago,
+        referencia: row.referencia,
+        duracion_extension_minutos: row.duracion_extension_minutos
       });
     }
   });
   res.json(Array.from(sessions.values()));
+}));
+
+router.get('/sesiones/:id', asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
+  }
+  res.set('Cache-Control', 'no-store');
+  await releaseExpiredSessions();
+  const [rows] = await pool.execute(
+    `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
+            s.fecha_hora_salida, s.fecha_hora_vencimiento, s.estado,
+            s.finalizacion_token_hash, c.identificador, v.id_usuario, v.placas, v.marca, v.modelo,
+            v.tipo_vehiculo, p.id_pago, p.monto, p.metodo_pago,
+            p.estado_transaccion, p.referencia,
+            s.fecha_hora_vencimiento AS fecha_hora_expiracion
+     FROM sesion s
+     INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+     INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+     LEFT JOIN pago p ON p.id_sesion = s.id_sesion
+       AND p.duracion_extension_minutos IS NULL
+     WHERE s.id_sesion = ?
+     ORDER BY p.id_pago DESC
+     LIMIT 1`,
+    [Number(req.params.id)]
+  );
+  const session = rows[0];
+  if (!session) {
+    throw httpError('No se encontró la sesión solicitada.', 404);
+  }
+  const authenticatedUser = getAuthenticatedUser(req);
+  const suppliedGuestToken = req.get('X-Guest-Finalization-Token');
+  const isOwner = authenticatedUser &&
+    authenticatedUser.rol === 'conductor' &&
+    Number(session.id_usuario) === authenticatedUser.id;
+  const isGuestOwner = session.id_usuario === null &&
+    isValidGuestSessionFinalizationToken(
+      session.finalizacion_token_hash,
+      suppliedGuestToken
+    );
+  if (!isOwner && !isGuestOwner) {
+    throw httpError('Solo puedes consultar tu propia sesión.', 403);
+  }
+  const response = Object.assign({}, session);
+  delete response.id_usuario;
+  delete response.finalizacion_token_hash;
+  if (response.id_pago !== null) {
+    response.monto = Number(response.monto);
+  }
+  res.json(response);
 }));
 
 router.post('/cajones', requireRole('administrador'), asyncHandler(async (req, res) => {
@@ -681,7 +761,11 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
   await releaseExpiredSessions();
   const connection = await pool.getConnection();
   const plateLockName = `sanpedropark:plate:${plateLookup}`;
+  const cashTicketLockName = rawUserId === null
+    ? null
+    : `sanpedropark:cash-ticket:${Number(rawUserId)}`;
   let plateLockAcquired = false;
+  let cashTicketLockAcquired = false;
   let connectionDestroyed = false;
   try {
     await connection.beginTransaction();
@@ -710,6 +794,37 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       );
       if (users.length === 0) {
         throw httpError('La cuenta de conductor indicada no existe o está inactiva.', 404);
+      }
+    }
+
+    if (cashTicketLockName) {
+      const [lockRows] = await connection.execute('SELECT GET_LOCK(?, 5) AS acquired', [cashTicketLockName]);
+      if (Number(lockRows[0].acquired) !== 1) {
+        throw httpError('No se pudo validar tu ficha pendiente en este momento. Inténtalo nuevamente.', 503);
+      }
+      cashTicketLockAcquired = true;
+      const [pendingCashSessions] = await connection.execute(
+        `SELECT c.identificador
+         FROM sesion s
+         INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+         INNER JOIN cajon c ON c.id_cajon = s.id_cajon
+         INNER JOIN pago p ON p.id_sesion = s.id_sesion
+         WHERE v.id_usuario = ?
+           AND s.estado = 'pendiente_pago'
+           AND s.fecha_hora_vencimiento > NOW()
+           AND p.metodo_pago = 'efectivo_simulado'
+           AND p.estado_transaccion = 'pendiente'
+           AND p.duracion_extension_minutos IS NULL
+         ORDER BY s.id_sesion DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [Number(rawUserId)]
+      );
+      if (pendingCashSessions.length > 0) {
+        throw httpError(
+          `Ya tienes una ficha de pago en efectivo pendiente en el cajón ${pendingCashSessions[0].identificador}. Cancélala antes de generar otra.`,
+          409
+        );
       }
     }
 
@@ -794,19 +909,26 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       vehicleId = vehicleResult.insertId;
     }
 
+    const isCardPayment = paymentMethod === 'tarjeta_simulada';
+    const initialSessionState = isCardPayment ? 'activa' : 'pendiente_pago';
+    const initialPaymentState = isCardPayment ? 'aprobado' : 'pendiente';
     const [sessionResult] = await connection.execute(
       `INSERT INTO sesion
          (id_cajon, id_vehiculo, fecha_hora_inicio, duracion_minutos,
           fecha_hora_vencimiento, estado, finalizacion_token_hash)
-       VALUES (?, ?, NOW(), ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE), 'pendiente_pago', ?)`,
-      [stall.id_cajon, vehicleId, minutes, finalizationTokenHash]
+       VALUES (?, ?, NOW(), ?,
+               IF(? = 'activa',
+                  DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                  DATE_ADD(NOW(), INTERVAL 15 MINUTE)),
+               ?, ?)`,
+      [stall.id_cajon, vehicleId, minutes, initialSessionState, minutes, initialSessionState, finalizationTokenHash]
     );
     const amount = Number((Number(stall.tarifa_por_hora) * minutes / 60).toFixed(2));
     const [paymentResult] = await connection.execute(
       `INSERT INTO pago
-         (id_sesion, monto, metodo_pago, estado_transaccion)
-       VALUES (?, ?, ?, 'pendiente')`,
-      [sessionResult.insertId, amount, paymentMethod]
+         (id_sesion, monto, metodo_pago, estado_transaccion, fecha_hora_pago)
+       VALUES (?, ?, ?, ?, IF(? = 'aprobado', NOW(), NULL))`,
+      [sessionResult.insertId, amount, paymentMethod, initialPaymentState, initialPaymentState]
     );
     const paymentReference = `SPP-${String(paymentResult.insertId).padStart(10, '0')}`;
     await connection.execute(
@@ -822,7 +944,7 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
       `SELECT s.id_sesion, s.duracion_minutos, s.fecha_hora_inicio,
               s.fecha_hora_vencimiento, s.estado,
               c.identificador, v.placas, p.id_pago, p.monto, p.metodo_pago,
-              p.estado_transaccion, p.referencia,
+              p.estado_transaccion, p.referencia, p.fecha_hora_pago,
               s.fecha_hora_vencimiento AS fecha_hora_expiracion
        FROM sesion s
        INNER JOIN cajon c ON c.id_cajon = s.id_cajon
@@ -847,7 +969,16 @@ router.post('/sesiones', asyncHandler(async (req, res) => {
     }
     throw error;
   } finally {
-    if (plateLockAcquired) {
+    if (cashTicketLockAcquired) {
+      try {
+        await connection.execute('SELECT RELEASE_LOCK(?)', [cashTicketLockName]);
+      } catch (error) {
+        console.error('No se pudo liberar el bloqueo de ficha pendiente:', error);
+        connection.destroy();
+        connectionDestroyed = true;
+      }
+    }
+    if (plateLockAcquired && !connectionDestroyed) {
       try {
         await connection.execute('SELECT RELEASE_LOCK(?)', [plateLockName]);
       } catch (error) {
@@ -921,6 +1052,9 @@ router.post('/sesiones/:id/confirmar-pago', asyncHandler(async (req, res) => {
     const payment = payments[0];
     if (!payment) {
       throw httpError('No se encontró un pago pendiente para esta sesión.', 409);
+    }
+    if (payment.metodo_pago !== 'efectivo_simulado') {
+      throw httpError('Las sesiones con tarjeta se activan al confirmar el pago, sin generar fichas pendientes.', 409);
     }
 
     await connection.execute(
@@ -1049,6 +1183,85 @@ router.put('/sesiones/:id/finalizar', asyncHandler(async (req, res) => {
       await connection.rollback();
     } catch (rollbackError) {
       console.error('No se pudo revertir la finalización de sesión:', rollbackError);
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+router.post('/sesiones/:id/cancelar-pendiente', asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de sesión debe ser un entero positivo.' });
+  }
+  const authenticatedUser = getAuthenticatedUser(req);
+  if (authenticatedUser && authenticatedUser.rol !== 'conductor') {
+    return res.status(403).json({ error: 'Tu cuenta no tiene permiso para cancelar fichas.' });
+  }
+  const guestFinalizationToken = (req.body || {}).guest_finalization_token;
+  if (!authenticatedUser &&
+      (typeof guestFinalizationToken !== 'string' || !/^[a-f0-9]{64}$/i.test(guestFinalizationToken))) {
+    return res.status(401).json({ error: 'El ticket no autoriza la cancelación de esta ficha.' });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT s.id_sesion, s.id_cajon, s.estado, s.finalizacion_token_hash,
+              v.id_usuario
+       FROM sesion s
+       INNER JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+       WHERE s.id_sesion = ?
+       FOR UPDATE`,
+      [Number(req.params.id)]
+    );
+    const session = sessions[0];
+    if (!session) {
+      throw httpError('No se encontró la sesión solicitada.', 404);
+    }
+    const isSessionOwner = authenticatedUser &&
+      Number(session.id_usuario) === authenticatedUser.id;
+    const isGuestTicketOwner = session.id_usuario === null &&
+      isValidGuestSessionFinalizationToken(session.finalizacion_token_hash, guestFinalizationToken);
+    if (!isSessionOwner && !isGuestTicketOwner) {
+      throw httpError('Solo puedes cancelar tus propias fichas.', 403);
+    }
+    if (session.estado !== 'pendiente_pago') {
+      throw httpError('La ficha ya no está pendiente de pago.', 409);
+    }
+
+    await connection.execute(
+      `UPDATE pago
+       SET estado_transaccion = 'rechazado'
+       WHERE id_sesion = ? AND estado_transaccion = 'pendiente'`,
+      [session.id_sesion]
+    );
+    await connection.execute(
+      `UPDATE sesion
+       SET estado = 'cancelada', finalizacion_token_hash = NULL
+       WHERE id_sesion = ?`,
+      [session.id_sesion]
+    );
+    await connection.execute(
+      `UPDATE cajon c
+       SET estado_actual = 'disponible'
+       WHERE c.id_cajon = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM sesion s
+           WHERE s.id_cajon = c.id_cajon
+             AND s.estado IN ('activa', 'pendiente_pago')
+             AND s.fecha_hora_vencimiento > NOW()
+         )`,
+      [session.id_cajon]
+    );
+    await connection.commit();
+    res.json({ id_sesion: session.id_sesion, estado: 'cancelada' });
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      console.error('No se pudo revertir la cancelación de ficha:', rollbackError);
     }
     throw error;
   } finally {
@@ -1283,30 +1496,29 @@ router.post('/incidencias', requireRole('inspector'), asyncHandler(async (req, r
   const {
     id_cajon: rawStallId,
     identificador,
-    id_inspector: inspectorId,
     tipo: rawType,
     descripcion
   } = req.body || {};
+  const inspectorId = req.authUser.id;
   const stallLookup = rawStallId || identificador;
   const normalizedType = String(rawType || '').trim().toLowerCase();
   const type = incidentTypes[normalizedType];
+  const notes = typeof descripcion === 'string' ? descripcion.trim() : '';
 
-  if (!stallLookup || !isPositiveInteger(inspectorId) || !type) {
+  if (!stallLookup || !type || (descripcion != null && typeof descripcion !== 'string') || notes.length > 1000) {
     return res.status(400).json({
-      error: 'Se requieren id_cajon o identificador, id_inspector y un tipo de incidencia válido.'
+      error: 'Se requieren un cajón y tipo de incidencia válidos; las notas no deben exceder 1000 caracteres.'
     });
-  }
-  if (Number(inspectorId) !== req.authUser.id) {
-    return res.status(403).json({ error: 'El inspector autenticado no coincide con id_inspector.' });
   }
 
   const stallColumn = isPositiveInteger(stallLookup) ? 'id_cajon' : 'identificador';
   const [result] = await pool.execute(
-    `INSERT INTO incidencia (id_cajon, id_inspector, tipo, descripcion)
-     SELECT c.id_cajon, ?, ?, ?
+    `INSERT INTO incidencia
+       (id_cajon, id_inspector, id_inspector_asignado, tipo, descripcion, estado)
+     SELECT c.id_cajon, ?, NULL, ?, ?, 'abierta'
      FROM cajon c
      WHERE c.${stallColumn} = ? AND c.estado_registro = 'activo'`,
-    [Number(inspectorId), type, descripcion ? String(descripcion).trim() : null, stallLookup]
+    [inspectorId, type, notes || null, stallLookup]
   );
 
   if (result.affectedRows === 0) {
@@ -1315,11 +1527,134 @@ router.post('/incidencias', requireRole('inspector'), asyncHandler(async (req, r
   res.status(201).json({
     id_incidencia: result.insertId,
     id_cajon: isPositiveInteger(stallLookup) ? Number(stallLookup) : undefined,
-    id_inspector: Number(inspectorId),
+    id_inspector: inspectorId,
     tipo: type,
-    descripcion: descripcion ? String(descripcion).trim() : null,
-    estado: 'registrada'
+    descripcion: notes || null,
+    estado: 'abierta'
   });
+}));
+
+router.get('/incidencias', requireRole('administrador'), asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const [incidencias] = await pool.execute(
+    `${incidentDetailsSql}
+     ORDER BY i.fecha_hora DESC, i.id_incidencia DESC`
+  );
+  res.json(incidencias);
+}));
+
+router.get('/inspector/incidencias', requireRole('inspector'), asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const [incidencias] = await pool.execute(
+    `${incidentDetailsSql}
+     WHERE i.id_inspector_asignado = ?
+       AND i.estado IN ('en_proceso', 'resuelta')
+     ORDER BY (i.estado = 'en_proceso') DESC,
+              COALESCE(i.fecha_resolucion, i.fecha_hora) DESC,
+              i.id_incidencia DESC`,
+    [req.authUser.id]
+  );
+  res.json(incidencias);
+}));
+
+router.patch('/incidencias/:id/asignar', requireRole('administrador'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de incidencia debe ser un entero positivo.' });
+  }
+  const assignedInspectorId = (req.body || {}).id_inspector_asignado;
+  if (!isPositiveInteger(assignedInspectorId)) {
+    return res.status(400).json({ error: 'Selecciona un inspector activo.' });
+  }
+
+  const [inspectors] = await pool.execute(
+    `SELECT id_usuario
+     FROM usuario
+     WHERE id_usuario = ? AND rol = 'inspector' AND estado = 'activo'`,
+    [Number(assignedInspectorId)]
+  );
+  if (inspectors.length === 0) {
+    return res.status(404).json({ error: 'El inspector no existe o no está activo.' });
+  }
+
+  const [incidents] = await pool.execute(
+    'SELECT estado FROM incidencia WHERE id_incidencia = ?',
+    [Number(req.params.id)]
+  );
+  if (incidents.length === 0) {
+    return res.status(404).json({ error: 'No se encontró la incidencia.' });
+  }
+  if (!['abierta', 'en_proceso'].includes(incidents[0].estado)) {
+    return res.status(409).json({ error: 'No se puede asignar una incidencia ya resuelta.' });
+  }
+
+  const [updateResult] = await pool.execute(
+    `UPDATE incidencia
+     SET id_inspector_asignado = ?, estado = 'en_proceso'
+     WHERE id_incidencia = ? AND estado IN ('abierta', 'en_proceso')`,
+    [Number(assignedInspectorId), Number(req.params.id)]
+  );
+  if (updateResult.affectedRows === 0) {
+    return res.status(409).json({ error: 'La incidencia cambió de estado. Actualiza la lista e inténtalo nuevamente.' });
+  }
+
+  const [updatedIncidents] = await pool.execute(
+    `${incidentDetailsSql} WHERE i.id_incidencia = ?`,
+    [Number(req.params.id)]
+  );
+  res.json(updatedIncidents[0]);
+}));
+
+router.patch('/incidencias/:id/resolver', requireRole('inspector'), asyncHandler(async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'El id de incidencia debe ser un entero positivo.' });
+  }
+  const rawResolutionNotes = (req.body || {}).resolucion_notas;
+  if (rawResolutionNotes != null && typeof rawResolutionNotes !== 'string') {
+    return res.status(400).json({ error: 'La observación de resolución no es válida.' });
+  }
+  const resolutionNotes = typeof rawResolutionNotes === 'string'
+    ? rawResolutionNotes.trim()
+    : '';
+  if (resolutionNotes.length > 500) {
+    return res.status(400).json({ error: 'La observación no debe exceder 500 caracteres.' });
+  }
+
+  const [incidents] = await pool.execute(
+    `SELECT id_inspector_asignado, estado
+     FROM incidencia
+     WHERE id_incidencia = ?`,
+    [Number(req.params.id)]
+  );
+  const incident = incidents[0];
+  if (!incident) {
+    return res.status(404).json({ error: 'No se encontró la incidencia.' });
+  }
+  if (Number(incident.id_inspector_asignado) !== req.authUser.id) {
+    return res.status(403).json({ error: 'Solo el inspector asignado puede resolver esta incidencia.' });
+  }
+  if (incident.estado !== 'en_proceso') {
+    return res.status(409).json({ error: 'La incidencia ya no está en proceso de atención.' });
+  }
+
+  const [updateResult] = await pool.execute(
+    `UPDATE incidencia
+     SET estado = 'resuelta',
+         resolucion_notas = ?,
+         fecha_resolucion = NOW()
+     WHERE id_incidencia = ?
+       AND id_inspector_asignado = ?
+       AND estado = 'en_proceso'`,
+    [resolutionNotes || null, Number(req.params.id), req.authUser.id]
+  );
+  if (updateResult.affectedRows === 0) {
+    return res.status(409).json({ error: 'La incidencia cambió de estado o asignación. Actualiza la lista e inténtalo nuevamente.' });
+  }
+
+  const [updatedIncidents] = await pool.execute(
+    `${incidentDetailsSql} WHERE i.id_incidencia = ?`,
+    [Number(req.params.id)]
+  );
+  res.json(updatedIncidents[0]);
 }));
 
 const getAdminRecords = asyncHandler(async (req, res) => {
@@ -1354,22 +1689,7 @@ const getAdminRecords = asyncHandler(async (req, res) => {
      ORDER BY s.fecha_hora_inicio DESC, s.id_sesion DESC`
   );
   const [incidencias] = await pool.execute(
-    `SELECT i.id_incidencia, c.identificador AS cajon, v.placas, u.nombre AS inspector,
-            i.tipo, i.descripcion, i.fecha_hora, i.estado
-     FROM incidencia i
-     INNER JOIN cajon c ON c.id_cajon = i.id_cajon
-     INNER JOIN usuario u ON u.id_usuario = i.id_inspector
-     LEFT JOIN sesion s
-       ON s.id_sesion = (
-         SELECT s2.id_sesion
-         FROM sesion s2
-         WHERE s2.id_cajon = i.id_cajon
-           AND s2.fecha_hora_inicio <= i.fecha_hora
-           AND s2.fecha_hora_vencimiento >= i.fecha_hora
-         ORDER BY s2.fecha_hora_inicio DESC, s2.id_sesion DESC
-         LIMIT 1
-       )
-     LEFT JOIN vehiculo v ON v.id_vehiculo = s.id_vehiculo
+    `${incidentDetailsSql}
      ORDER BY i.fecha_hora DESC, i.id_incidencia DESC`
   );
   res.json({
@@ -1399,9 +1719,12 @@ router.post('/admin/inspectores', requireRole('administrador'), asyncHandler(asy
   const name = typeof body.nombre === 'string' ? body.nombre.trim() : '';
   const email = typeof body.correo === 'string' ? body.correo.trim().toLowerCase() : '';
   const password = typeof body.contrasena === 'string' ? body.contrasena : '';
+  if (!personNamePattern.test(name) || name.length > 100) {
+    return res.status(400).json({
+      error: 'El nombre solo debe contener letras y espacios.'
+    });
+  }
   if (
-    !name ||
-    name.length > 100 ||
     !email ||
     email.length > 120 ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)

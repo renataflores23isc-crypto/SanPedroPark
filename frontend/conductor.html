@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>Conductor | San Pedro Park</title>
-  <link rel="stylesheet" href="css/estilosCorregido.css?v=responsive-unification-4">
+  <link rel="stylesheet" href="css/estilosCorregido.css?v=driver-history-3">
   <script src="js/auth.js"></script>
 </head>
 <body>
@@ -22,6 +22,12 @@
   <main class="container">
     <header class="page-heading"><p class="eyebrow">Movilidad inteligente · San Pedro, Coahuila</p><h1>Estacionamiento fácil y seguro</h1><p>Selecciona tu cajón, registra tu vehículo y paga tu tiempo de estacionamiento.</p></header>
     <div id="message" class="notice" role="status" hidden></div>
+    <div class="admin-tabs driver-tabs" role="tablist" aria-label="Secciones de conductor">
+      <button id="tickets-active-tab" class="admin-tab" type="button" role="tab" aria-selected="true" aria-controls="tickets-active-view" tabindex="0">Estacionamiento y activos</button>
+      <button id="tickets-history-tab" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="tickets-history-view" tabindex="-1">Historial de tickets</button>
+    </div>
+    <div class="admin-tab-panels driver-tab-panels">
+    <section id="tickets-active-view" class="admin-tab-panel driver-tab-panel" role="tabpanel" aria-labelledby="tickets-active-tab" tabindex="0">
     <div id="driver-layout" class="layout driver-layout layout-sin-ticket">
       <section class="card driver-card">
         <div class="card-heading"><span class="heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17.5 5 11h14l2 6.5"/><path d="M5 17.5h14v3H5zM7 11l1.5-4h7L18 11"/><circle cx="7.5" cy="17.5" r="1"/><circle cx="16.5" cy="17.5" r="1"/></svg></span><div><h2>Iniciar estacionamiento</h2><p>Completa los datos para activar tu sesión.</p></div></div>
@@ -90,24 +96,10 @@
       </section>
       <aside class="card receipt" id="receipt" hidden aria-live="polite">
         <div class="ticket-head">
-          <div class="ticket-title"><h2>Ticket de estacionamiento pagado</h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></div>
-          <p class="muted">Tu comprobante oficial está listo.</p>
+          <div class="ticket-title"><h2>Ticket más reciente</h2></div>
+          <p class="muted">Tu sesión o ficha activa más reciente.</p>
         </div>
-        <div class="ticket-body">
-          <div class="row"><span class="ticket-status">Sesión activa</span><span class="ticket-reference"><small>Folio · Cajón</small><strong id="receipt-stall"></strong></span></div>
-          <div class="receipt-grid">
-            <div class="receipt-item"><small>Placas</small><strong id="receipt-plates"></strong></div>
-            <div class="receipt-item"><small>Pago</small><strong id="receipt-payment"></strong></div>
-            <div class="receipt-item"><small>Inicio</small><strong id="receipt-start"></strong></div>
-            <div class="receipt-item"><small>Vencimiento</small><strong id="receipt-end"></strong></div>
-            <div class="receipt-item"><small>Total pagado</small><strong id="receipt-amount"></strong></div>
-          </div>
-          <div class="ticket-progress" role="img" aria-label="Indicador visual de sesión activa"><span></span></div>
-          <p class="ticket-caption">Tiempo de estacionamiento en curso</p>
-          <button type="button" id="extend-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Extender tiempo</button>
-          <p class="help" id="extend-message" role="status" aria-live="polite">Elige tiempo adicional y paga antes de ampliar tu sesión.</p>
-          <button type="button" id="finalize-session-button" class="finish-session-button">Finalizar sesión y liberar cajón</button>
-        </div>
+        <div id="latest-ticket-list" class="latest-ticket-list"></div>
       </aside>
       <aside id="cash-payment-modal" class="card cash-payment-panel" hidden aria-labelledby="cash-payment-title">
         <p class="eyebrow">OXXO · Tienda de conveniencia</p>
@@ -129,14 +121,33 @@
         </div>
       </aside>
     </div>
-    <section class="card recent-sessions" id="recent-sessions" aria-labelledby="recent-sessions-title" hidden>
+    <section class="card ticket-management" id="ticket-management" aria-labelledby="ticket-management-title">
       <div class="card-heading">
-        <span class="heading-icon" aria-hidden="true">↻</span>
-        <div><h2 id="recent-sessions-title">Mis estacionamientos recientes</h2><p>Consulta tus sesiones y el historial de pagos.</p></div>
+        <span class="heading-icon" aria-hidden="true">▤</span>
+        <div><h2 id="ticket-management-title">Estacionamientos activos <span id="active-ticket-count">(0)</span></h2><p>Administra únicamente tus sesiones pagadas que siguen vigentes.</p></div>
       </div>
-      <p class="recent-sessions-message muted" id="recent-sessions-message" role="status" aria-live="polite"></p>
-      <div class="recent-sessions-list" id="recent-sessions-list"></div>
+      <div id="active-tickets-list" class="active-ticket-grid"></div>
+      <p id="active-tickets-empty" class="muted ticket-empty">No tienes estacionamientos activos.</p>
     </section>
+    </section>
+    <section id="tickets-history-view" class="admin-tab-panel driver-tab-panel" role="tabpanel" aria-labelledby="tickets-history-tab" tabindex="0" hidden>
+      <section class="card ticket-history" aria-labelledby="ticket-history-title">
+        <div class="card-heading">
+          <span class="heading-icon" aria-hidden="true">▤</span>
+          <div><h2 id="ticket-history-title">Historial de tickets</h2><p>Consulta tus sesiones activas, finalizadas y vencidas.</p></div>
+        </div>
+        <p class="recent-sessions-message muted" id="recent-sessions-message" role="status" aria-live="polite"></p>
+        <div class="ticket-history-table-wrap">
+          <table class="ticket-history-table" aria-label="Historial de tickets de estacionamiento">
+            <thead>
+              <tr><th>Folio</th><th>Cajón</th><th>Placas</th><th>Fechas</th><th>Método de pago</th><th>Monto</th><th>Estado</th></tr>
+            </thead>
+            <tbody id="recent-sessions-list"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+    </div>
   </main>
   <div id="qr-scanner-panel" class="qr-scanner-panel" role="dialog" aria-modal="true" aria-labelledby="qr-scanner-title" aria-describedby="qr-scanner-description" hidden>
     <section class="qr-scanner-dialog">
@@ -263,6 +274,6 @@
   </script>
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js" onerror="this.onerror=null;this.src='https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'"></script>
   <script src="js/api.js"></script>
-  <script src="js/conductor.js?v=payment-flow-1"></script>
+  <script src="js/conductor.js?v=driver-history-3"></script>
 </body>
 </html>

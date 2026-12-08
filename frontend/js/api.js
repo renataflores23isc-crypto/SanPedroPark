@@ -14,7 +14,9 @@
     }
 
     if (!response.ok) {
-      throw new Error(payload && payload.error ? payload.error : `Error HTTP ${response.status}`);
+      const error = new Error(payload && payload.error ? payload.error : `Error HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
 
     return payload;
@@ -31,6 +33,14 @@
   function put(path, data) {
     return request(path, {
       method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+  }
+
+  function patch(path, data) {
+    return request(path, {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     });
@@ -54,6 +64,22 @@
     },
     getAdminRecords: function () {
       return request('/admin/registros');
+    },
+    getIncidents: function () {
+      return request('/incidencias');
+    },
+    getInspectorIncidents: function () {
+      return request('/inspector/incidencias');
+    },
+    assignIncident: function (id, inspectorId) {
+      return patch(`/incidencias/${encodeURIComponent(id)}/asignar`, {
+        id_inspector_asignado: inspectorId
+      });
+    },
+    resolveIncident: function (id, resolutionNotes) {
+      return patch(`/incidencias/${encodeURIComponent(id)}/resolver`, {
+        resolucion_notas: resolutionNotes
+      });
     },
     getAdminInspectors: function () {
       return request('/admin/inspectores');
@@ -79,6 +105,16 @@
     },
     getUserSessions: function (id) {
       return request(`/sesiones/usuario/${encodeURIComponent(id)}`);
+    },
+    getSession: function (id, guestFinalizationToken) {
+      return request(`/sesiones/${encodeURIComponent(id)}`, guestFinalizationToken
+        ? { headers: { 'X-Guest-Finalization-Token': guestFinalizationToken } }
+        : undefined);
+    },
+    cancelPendingSession: function (id, guestFinalizationToken) {
+      return post(`/sesiones/${encodeURIComponent(id)}/cancelar-pendiente`, {
+        guest_finalization_token: guestFinalizationToken
+      });
     },
     quoteSessionExtension: function (id, durationMinutes) {
       return post(`/sesiones/${encodeURIComponent(id)}/extender/cotizar`, {

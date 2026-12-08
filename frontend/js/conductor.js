@@ -4,15 +4,21 @@
   const form = document.getElementById('parking-form');
   const message = document.getElementById('message');
   const receipt = document.getElementById('receipt');
+  const latestTicketList = document.getElementById('latest-ticket-list');
+  const activeTicketsList = document.getElementById('active-tickets-list');
+  const activeTicketsEmpty = document.getElementById('active-tickets-empty');
+  const activeTicketCount = document.getElementById('active-ticket-count');
+  const ticketManagement = document.getElementById('ticket-management');
+  const activeTicketsTab = document.getElementById('tickets-active-tab');
+  const historyTicketsTab = document.getElementById('tickets-history-tab');
+  const ticketTabs = [activeTicketsTab, historyTicketsTab];
   const driverLayout = document.getElementById('driver-layout');
   const hoursSelect = document.getElementById('hours');
   const extraHours = document.getElementById('extra-hours');
   const savedVehicleField = document.getElementById('saved-vehicle-field');
   const savedVehicleSelect = document.getElementById('saved-vehicle-select');
-  const recentSessions = document.getElementById('recent-sessions');
   const recentSessionsMessage = document.getElementById('recent-sessions-message');
   const recentSessionsList = document.getElementById('recent-sessions-list');
-  const finalizeSessionButton = document.getElementById('finalize-session-button');
   const finishSessionModal = document.getElementById('finish-session-modal');
   const finishSessionConfirmation = document.getElementById('finish-session-confirmation');
   const finishSessionMessage = document.getElementById('finish-session-message');
@@ -45,6 +51,7 @@
   const vehicleTypeSelect = document.getElementById('vehicle-type');
   const durationChoices = document.querySelector('.duration-choices');
   const platePattern = /^(?:[A-Z]{3}-?\d{3}-?[A-Z]|[A-Z]{2}-?\d{4}-?[A-Z]|[A-Z]-?\d{3}-?[A-Z]{2})$/;
+  const personNamePattern = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]+$/;
   const vehicleTypes = ['Carro', 'Camioneta', 'Moto'];
   let stalls = [];
   let activeStallSessions = [];
@@ -59,6 +66,7 @@
   let scanHintShown = false;
   let countdownTimer = null;
   let savedVehicles = [];
+  let tickets = [];
   let activeSessionId = null;
   let activeSessionStall = '';
   let activeSessionFinalizationToken = null;
@@ -68,12 +76,15 @@
   let isFinalizingSession = false;
   let finishModalReturnFocus = null;
   let pendingPayment = null;
+  let cardSessionDraft = null;
   let extensionContext = null;
   let extensionQuoteRequest = 0;
   let cashPaymentTimer = null;
   let isConfirmingPayment = false;
   let ticketStorageKey = '';
   let ticketOwnerId = null;
+  let isSyncingTickets = false;
+  let lastTicketSyncAt = 0;
 
   function formatCurrency(amount) {
     return new Intl.NumberFormat('es-MX', {
@@ -96,34 +107,98 @@
   }
 
   function ticketIdentity(user) {
-    const ownerId = user && user.id !== undefined && user.id !== null ? String(user.id) : null;
+    const ownerId = user && window.SanPedroAuth.normalizeRole(user.rol) === 'conductor' &&
+      user.id !== undefined && user.id !== null
+      ? String(user.id)
+      : null;
     return {
-      key: ownerId === null ? 'spp_ticket_guest' : `spp_ticket_user_${ownerId}`,
+      key: ownerId === null ? 'spp_tickets_guest' : `spp_tickets_user_${ownerId}`,
       ownerId: ownerId
     };
   }
 
   function updateDriverLayout() {
-    const hasVisibleRightPanel = !receipt.hidden || !cashPaymentModal.hidden;
-    driverLayout.classList.toggle('layout-sin-ticket', !hasVisibleRightPanel);
+    const hasTickets = tickets.length > 0;
+    receipt.hidden = !hasTickets;
+    driverLayout.classList.toggle('layout-sin-ticket', !hasTickets);
   }
 
-  function removeStoredTicket() {
+  function getTicket(sessionId) {
+    return tickets.find(function (ticket) {
+      return String(ticket.session.id_sesion) === String(sessionId);
+    }) || null;
+  }
+
+  function selectTicket(ticket) {
+    activeSessionData = ticket ? ticket.session : null;
+    activeSessionId = ticket ? ticket.session.id_sesion : null;
+    activeSessionStall = ticket ? (ticket.session.identificador || ticket.session.cajon || '') : '';
+    activeSessionFinalizationToken = ticket
+      ? ticket.session.guest_finalization_token || null
+      : null;
+    activePaymentLabel = ticket
+      ? ticket.paymentLabel || paymentMethodLabel(ticket.session.metodo_pago)
+      : '';
+    pendingPayment = ticket ? ticket.pendingPayment || null : null;
+    activeSessionCanExtend = Boolean(ticket && ticket.session.estado === 'activa' && currentDriver());
+  }
+
+  function syncSelectedTicket() {
+    if (!activeSessionId) {
+      return;
+    }
+    const ticket = getTicket(activeSessionId);
+    if (!ticket) {
+      return;
+    }
+    ticket.session = activeSessionData || ticket.session;
+    ticket.paymentLabel = activePaymentLabel || ticket.paymentLabel;
+    ticket.pendingPayment = pendingPayment || null;
+  }
+
+  function serializablePendingPayment(pending) {
+    if (!pending) {
+      return null;
+    }
+    return {
+      type: pending.type,
+      session: pending.session || null,
+      sessionId: pending.sessionId || null,
+      payment: pending.payment || null
+    };
+  }
+
+  function persistTicketSnapshot(storageKey, ownerId, snapshots) {
     try {
-      window.localStorage.removeItem(ticketStorageKey);
+      window.localStorage.setItem(storageKey, JSON.stringify(snapshots.map(function (ticket) {
+        return {
+          ownerId: ownerId,
+          session: ticket.session,
+          paymentLabel: ticket.paymentLabel,
+          pendingPayment: serializablePendingPayment(ticket.pendingPayment)
+        };
+      })));
     } catch (error) {
-      showMessage(`No se pudo limpiar el ticket guardado: ${error.message}`, 'error');
+      showMessage(`No se pudo guardar el ticket en este dispositivo: ${error.message}`, 'error');
     }
   }
 
-  function persistTicketSnapshot(storageKey, ownerId, session, paymentLabel, pending) {
+  function persistTicketForIdentity(storageKey, ownerId, ticket) {
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify({
+      const stored = window.localStorage.getItem(storageKey);
+      const parsed = stored ? JSON.parse(stored) : [];
+      const snapshots = Array.isArray(parsed) ? parsed : [parsed];
+      const next = snapshots.filter(function (snapshot) {
+        return snapshot && snapshot.ownerId === ownerId &&
+          String(snapshot.session && snapshot.session.id_sesion) !== String(ticket.session.id_sesion);
+      });
+      next.unshift({
         ownerId: ownerId,
-        session: session,
-        paymentLabel: paymentLabel,
-        pendingPayment: pending
-      }));
+        session: ticket.session,
+        paymentLabel: ticket.paymentLabel,
+        pendingPayment: serializablePendingPayment(ticket.pendingPayment)
+      });
+      window.localStorage.setItem(storageKey, JSON.stringify(next));
     } catch (error) {
       showMessage(`No se pudo guardar el ticket en este dispositivo: ${error.message}`, 'error');
     }
@@ -133,72 +208,341 @@
     if (!ticketStorageKey) {
       return;
     }
-    if (!activeSessionData && !pendingPayment) {
-      removeStoredTicket();
+    syncSelectedTicket();
+    persistTicketSnapshot(ticketStorageKey, ticketOwnerId, tickets);
+  }
+
+  function renderTickets() {
+    latestTicketList.replaceChildren();
+    activeTicketsList.replaceChildren();
+    const activeTickets = tickets.filter(function (ticket) {
+      return ticket.session.estado === 'activa' &&
+        !(ticket.pendingPayment && ticket.pendingPayment.type === 'session');
+    });
+    activeTicketCount.textContent = `(${activeTickets.length})`;
+    activeTicketsEmpty.hidden = activeTickets.length > 0;
+    if (tickets.length) {
+      latestTicketList.appendChild(createTicketCard(tickets[0]));
+      activeTickets.forEach(function (ticket) {
+        activeTicketsList.appendChild(createTicketCard(ticket));
+      });
+    }
+    updateDriverLayout();
+    updateTicketTimers();
+  }
+
+  function activateTicketTab(selectedTab, focusTab) {
+    ticketTabs.forEach(function (tab) {
+      const selected = tab === selectedTab;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+    });
+    if (focusTab) {
+      selectedTab.focus();
+    }
+  }
+
+  function createTicketCard(ticket) {
+    const session = ticket.session;
+    const pending = ticket.pendingPayment && ticket.pendingPayment.type === 'session';
+    const pendingInStore = pending &&
+      ticket.pendingPayment.payment.metodo_pago === 'efectivo_simulado';
+    const card = document.createElement('article');
+    card.className = 'active-ticket';
+    card.dataset.sessionId = String(session.id_sesion);
+    card.dataset.pending = String(Boolean(pending));
+
+    const heading = document.createElement('div');
+    heading.className = 'ticket-title';
+    const name = document.createElement('h3');
+    name.textContent = pending ? 'Ficha de estacionamiento' : 'Ticket oficial pagado';
+    const status = document.createElement('span');
+    status.className = `ticket-status${pending ? ' is-pending' : ''}`;
+    status.textContent = pendingInStore
+      ? 'Pendiente de pago en tienda'
+      : 'Sesión activa';
+    heading.append(name, status);
+
+    const reference = document.createElement('div');
+    reference.className = 'ticket-reference';
+    const referenceLabel = document.createElement('small');
+    referenceLabel.textContent = 'Folio · Cajón';
+    const referenceValue = document.createElement('strong');
+    const folio = session.referencia ||
+      (ticket.pendingPayment && ticket.pendingPayment.payment.referencia) ||
+      `#${session.id_sesion}`;
+    referenceValue.textContent = `${folio} · ${session.identificador || session.cajon || '—'}`;
+    reference.append(referenceLabel, referenceValue);
+
+    const details = document.createElement('div');
+    details.className = 'receipt-grid';
+    [
+      ['Placas', session.placas],
+      ['Inicio', formatDate(session.fecha_hora_inicio)],
+      ['Vencimiento', formatDate(session.fecha_hora_vencimiento)],
+      ['Pago', ticket.paymentLabel || paymentMethodLabel(session.metodo_pago)],
+      ['Monto', formatCurrency(session.monto || session.monto_total)]
+    ].forEach(function (entry) {
+      const item = document.createElement('div');
+      item.className = 'receipt-item';
+      const label = document.createElement('small');
+      label.textContent = entry[0];
+      const value = document.createElement('strong');
+      value.textContent = entry[1] || '—';
+      item.append(label, value);
+      details.appendChild(item);
+    });
+
+    const progress = document.createElement('div');
+    progress.className = 'ticket-progress';
+    progress.setAttribute('role', 'img');
+    progress.setAttribute('aria-label', 'Tiempo restante de estacionamiento');
+    const progressBar = document.createElement('span');
+    progress.appendChild(progressBar);
+    const caption = document.createElement('p');
+    caption.className = 'ticket-caption';
+    const expiryValue = pending
+      ? ticket.pendingPayment.payment.fecha_hora_expiracion
+      : session.fecha_hora_vencimiento;
+    caption.dataset.expiry = String(new Date(expiryValue).getTime());
+    const started = new Date(session.fecha_hora_inicio).getTime();
+    const expiry = new Date(expiryValue).getTime();
+    caption.dataset.started = String(started);
+    caption.dataset.duration = String(Math.max(0, expiry - started) / 60000);
+
+    const actions = document.createElement('div');
+    actions.className = 'ticket-actions';
+    if (pending) {
+      const payButton = document.createElement('button');
+      payButton.type = 'button';
+      payButton.dataset.ticketAction = 'pay';
+      payButton.dataset.sessionId = String(session.id_sesion);
+      payButton.textContent = 'Simular pago recibido en tienda';
+      const cancelButton = document.createElement('button');
+      cancelButton.type = 'button';
+      cancelButton.className = 'secondary';
+      cancelButton.dataset.ticketAction = 'cancel';
+      cancelButton.dataset.sessionId = String(session.id_sesion);
+      cancelButton.textContent = 'Cancelar ficha';
+      const actionMessage = document.createElement('p');
+      actionMessage.className = 'help ticket-action-message';
+      actionMessage.setAttribute('role', 'status');
+      actionMessage.setAttribute('aria-live', 'polite');
+      actions.append(payButton, cancelButton, actionMessage);
+    } else {
+      const extendButton = document.createElement('button');
+      extendButton.type = 'button';
+      extendButton.dataset.ticketAction = 'extend';
+      extendButton.dataset.sessionId = String(session.id_sesion);
+      extendButton.textContent = 'Extender tiempo';
+      const extendStatus = document.createElement('p');
+      extendStatus.className = 'help ticket-action-message';
+      extendStatus.setAttribute('role', 'status');
+      const finishButton = document.createElement('button');
+      finishButton.type = 'button';
+      finishButton.className = 'finish-session-button';
+      finishButton.dataset.ticketAction = 'finish';
+      finishButton.dataset.sessionId = String(session.id_sesion);
+      finishButton.textContent = 'Liberar cajón';
+      actions.append(extendButton, extendStatus, finishButton);
+    }
+    card.append(heading, reference, details, progress, caption, actions);
+    return card;
+  }
+
+  function updateTicketTimers() {
+    if (tickets.length && countdownTimer === null) {
+      countdownTimer = window.setInterval(updateTicketTimers, 1000);
+    } else if (!tickets.length && countdownTimer !== null) {
+      window.clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    document.querySelectorAll('.active-ticket').forEach(function (card) {
+      const caption = card.querySelector('.ticket-caption');
+      const progressBar = card.querySelector('.ticket-progress span');
+      const expiry = Number(caption.dataset.expiry);
+      const remainingSeconds = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
+      const isPending = card.dataset.pending === 'true';
+      const status = card.querySelector('.ticket-status');
+      if (!Number.isFinite(expiry)) {
+        caption.textContent = 'Tiempo restante no disponible.';
+        return;
+      }
+      const hours = Math.floor(remainingSeconds / 3600);
+      const minutes = Math.floor((remainingSeconds % 3600) / 60);
+      const seconds = remainingSeconds % 60;
+      caption.textContent = remainingSeconds
+        ? `Tiempo restante: ${hours} h ${minutes} min ${seconds} s`
+        : isPending ? 'La ficha venció; sincronizando su estado.' : 'El tiempo de estacionamiento ha vencido.';
+      const durationMs = Number(caption.dataset.duration) * 60000;
+      const elapsedMs = Math.max(0, Date.now() - Number(caption.dataset.started));
+      progressBar.style.width = durationMs > 0
+        ? `${Math.max(0, Math.min(100, 100 * (1 - elapsedMs / durationMs)))}%`
+        : '0%';
+      status.textContent = remainingSeconds
+        ? isPending
+          ? 'Pendiente de pago en tienda'
+          : 'Sesión activa'
+        : isPending ? 'Ficha vencida' : 'Sesión vencida';
+    });
+    if (Date.now() - lastTicketSyncAt >= 30000 && tickets.some(function (ticket) {
+      return new Date(
+        ticket.pendingPayment && ticket.pendingPayment.type === 'session'
+          ? ticket.pendingPayment.payment.fecha_hora_expiracion
+          : ticket.session.fecha_hora_vencimiento
+      ).getTime() <= Date.now();
+    })) {
+      synchronizeTickets();
+    }
+  }
+
+  async function synchronizeTickets() {
+    if (isSyncingTickets || !ticketStorageKey || tickets.length === 0) {
       return;
     }
-    const pending = pendingPayment
-      ? {
-          type: pendingPayment.type,
-          session: pendingPayment.session || null,
-          sessionId: pendingPayment.sessionId || null,
-          payment: pendingPayment.payment
+    isSyncingTickets = true;
+    lastTicketSyncAt = Date.now();
+    const syncKey = ticketStorageKey;
+    const ticketCountBeforeSync = tickets.length;
+    try {
+      const refreshedTickets = await Promise.all(tickets.map(async function (ticket) {
+        let session;
+        try {
+          session = await api.getSession(
+            ticket.session.id_sesion,
+            ticket.session.guest_finalization_token
+          );
+        } catch (error) {
+          if (error.status === 403 || error.status === 404) {
+            return null;
+          }
+          throw error;
         }
-      : null;
-    persistTicketSnapshot(ticketStorageKey, ticketOwnerId, activeSessionData, activePaymentLabel, pending);
+        if (!['activa', 'pendiente_pago'].includes(session.estado) ||
+            new Date(session.fecha_hora_vencimiento).getTime() <= Date.now()) {
+          if (ticketOwnerId === null &&
+              ['finalizada', 'vencida'].includes(session.estado) &&
+              session.estado_transaccion === 'aprobado') {
+            saveGuestRecentSession({
+              session: Object.assign({}, ticket.session, session)
+            });
+          }
+          return null;
+        }
+        const updated = Object.assign({}, ticket, {
+          session: Object.assign({}, ticket.session, session)
+        });
+        if (session.estado === 'pendiente_pago') {
+          updated.pendingPayment = {
+            type: 'session',
+            session: updated.session,
+            payment: Object.assign({}, ticket.pendingPayment && ticket.pendingPayment.payment, session)
+          };
+        } else {
+          updated.pendingPayment = null;
+          updated.paymentLabel = paymentMethodLabel(session.metodo_pago);
+        }
+        return updated;
+      }));
+      if (ticketStorageKey !== syncKey) {
+        return;
+      }
+      tickets = refreshedTickets.filter(Boolean);
+      if (activeSessionId) {
+        const selected = getTicket(activeSessionId);
+        selectTicket(selected);
+      }
+      persistTicketState();
+      renderTickets();
+      if (tickets.length < ticketCountBeforeSync) {
+        await loadStalls(false);
+      }
+      await loadDriverAccountData();
+    } catch (error) {
+      if (ticketStorageKey === syncKey) {
+        showMessage(`No se pudieron sincronizar tus tickets: ${error.message}`, 'error');
+      }
+    } finally {
+      isSyncingTickets = false;
+    }
   }
 
   function restoreTicketState() {
     let stored;
+    const legacyStorageKey = ticketOwnerId === null
+      ? 'spp_ticket_guest'
+      : `spp_ticket_user_${ticketOwnerId}`;
     try {
       stored = window.localStorage.getItem(ticketStorageKey);
+      if (!stored) {
+        stored = window.localStorage.getItem(legacyStorageKey);
+      }
     } catch (error) {
       showMessage(`No se pudo leer el ticket guardado: ${error.message}`, 'error');
       updateDriverLayout();
       return;
     }
-    if (!stored) {
-      updateDriverLayout();
-      return;
-    }
     let state;
     try {
-      state = JSON.parse(stored);
+      state = stored ? JSON.parse(stored) : [];
     } catch (error) {
-      removeStoredTicket();
+      try {
+        window.localStorage.removeItem(ticketStorageKey);
+      } catch (storageError) {
+        showMessage(`No se pudo limpiar el ticket dañado: ${storageError.message}`, 'error');
+      }
       showMessage(`No se pudo recuperar el ticket guardado porque sus datos estaban dañados: ${error.message}`, 'error');
       updateDriverLayout();
       return;
     }
-    if (!state || state.ownerId !== ticketOwnerId) {
-      removeStoredTicket();
-      updateDriverLayout();
-      return;
-    }
-    if (state.pendingPayment && state.pendingPayment.payment) {
-      pendingPayment = {
-        type: state.pendingPayment.type,
-        session: state.pendingPayment.session || null,
-        sessionId: state.pendingPayment.sessionId || null,
-        payment: state.pendingPayment.payment,
-        statusElement: null
+    const snapshots = Array.isArray(state) ? state : [state];
+    snapshots.filter(function (snapshot) {
+      return snapshot && snapshot.ownerId === ticketOwnerId && snapshot.session &&
+        snapshot.session.estado === 'pendiente_pago' &&
+        (!snapshot.pendingPayment || !snapshot.pendingPayment.payment ||
+          snapshot.pendingPayment.payment.metodo_pago !== 'efectivo_simulado');
+    }).forEach(function (snapshot) {
+      api.getSession(
+        snapshot.session.id_sesion,
+        snapshot.session.guest_finalization_token
+      ).then(function (session) {
+        if (session.estado === 'pendiente_pago' && session.metodo_pago !== 'efectivo_simulado') {
+          return api.cancelPendingSession(
+            session.id_sesion,
+            snapshot.session.guest_finalization_token
+          );
+        }
+        return null;
+      }).catch(function (error) {
+        showMessage(`No se pudo verificar ni liberar una ficha antigua de tarjeta: ${error.message}`, 'error');
+      });
+    });
+    tickets = snapshots.filter(function (snapshot) {
+      return snapshot && snapshot.ownerId === ticketOwnerId && snapshot.session &&
+        snapshot.session.id_sesion;
+    }).map(function (snapshot) {
+      const oldPending = snapshot.pendingPayment;
+      return {
+        session: snapshot.session,
+        paymentLabel: snapshot.paymentLabel || paymentMethodLabel(snapshot.session.metodo_pago),
+        pendingPayment: snapshot.session.estado === 'pendiente_pago' &&
+          oldPending && oldPending.payment &&
+          oldPending.payment.metodo_pago === 'efectivo_simulado'
+          ? Object.assign({}, oldPending, { statusElement: null })
+          : null
       };
+    }).filter(function (ticket) {
+      return ticket.session.estado === 'activa' ||
+        (ticket.session.estado === 'pendiente_pago' &&
+          ticket.pendingPayment && ticket.pendingPayment.type === 'session');
+    });
+    if (tickets.length) {
+      selectTicket(tickets[0]);
     }
-    if (state.session && state.session.id_sesion) {
-      const session = state.session;
-      const paymentLabel = state.paymentLabel || paymentMethodLabel(session.metodo_pago);
-      showReceipt(session, paymentLabel, Number(session.duracion_minutos) / 60);
-    }
-    if (pendingPayment) {
-      if (pendingPayment.type === 'session') {
-        form.reset();
-        submitButton.textContent = 'Continuar pago pendiente';
-      }
-      openPendingPayment();
-    } else {
-      persistTicketState();
-    }
-    updateDriverLayout();
+    renderTickets();
+    persistTicketState();
+    synchronizeTickets();
   }
 
   function switchTicketIdentity() {
@@ -223,6 +567,8 @@
     activePaymentLabel = '';
     activeSessionCanExtend = false;
     pendingPayment = null;
+    cardSessionDraft = null;
+    tickets = [];
     extensionContext = null;
     isFinalizingSession = false;
     cancelFinishSessionButton.disabled = false;
@@ -282,14 +628,15 @@
     const currentMonth = new Date().getMonth() + 1;
     const expiryValid = Boolean(expiryMatch) && month >= 1 && month <= 12 &&
       (year > currentYear || (year === currentYear && month >= currentMonth));
+    const holderName = holder.value.trim();
     const valid = {
-      holder: holder.value.trim().length > 0,
+      holder: personNamePattern.test(holderName),
       number: /^\d{16}$/.test(numberDigits),
       expiry: expiryValid,
       cvv: /^\d{3,4}$/.test(cvv.value)
     };
 
-    setCardFieldError(holder, valid.holder ? '' : 'Ingresa el nombre del titular.', showErrors);
+    setCardFieldError(holder, valid.holder ? '' : 'El nombre solo debe contener letras y espacios.', showErrors);
     setCardFieldError(number, valid.number ? '' : 'Ingresa los 16 dígitos de la tarjeta.', showErrors);
     setCardFieldError(expiry, valid.expiry ? '' : 'Ingresa un vencimiento válido en formato MM/AA.', showErrors);
     setCardFieldError(cvv, valid.cvv ? '' : 'Ingresa un CVV de 3 o 4 dígitos.', showErrors);
@@ -726,70 +1073,146 @@
 
   function renderRecentSessions(sessions) {
     recentSessionsList.replaceChildren();
-    if (!sessions.length) {
-      setStatusMessage(recentSessionsMessage, 'Todavía no tienes estacionamientos registrados.', 'info');
+    const historySessions = sessions.filter(function (session) {
+      return ['activa', 'pendiente_pago', 'finalizada', 'vencida'].includes(session.estado);
+    });
+    if (!historySessions.length) {
+      setStatusMessage(recentSessionsMessage, 'Todavía no tienes tickets registrados.', 'info');
       return;
     }
     setStatusMessage(recentSessionsMessage, '', '');
 
-    sessions.forEach(function (session) {
-      const item = document.createElement('article');
-      item.className = 'recent-session';
-      item.dataset.sessionId = String(session.id_sesion);
-      const heading = document.createElement('div');
-      heading.className = 'recent-session-heading';
-      const title = document.createElement('h3');
-      title.textContent = `Cajón ${session.cajon} · ${session.placas}`;
-      const status = document.createElement('span');
-      const isActive = session.puede_extender;
-      status.className = `recent-session-status${isActive ? ' is-active' : ''}`;
-      status.textContent = isActive ? 'Activa' : (session.estado === 'activa' ? 'Vencida' : (session.estado || 'Finalizada'));
-      heading.append(title, status);
-
-      const details = document.createElement('p');
-      details.className = 'recent-session-dates';
-      details.textContent = `Inicio: ${formatDate(session.fecha_hora_inicio)} · Vence: ${formatDate(session.fecha_hora_vencimiento)}`;
-      const vehicle = document.createElement('p');
-      vehicle.className = 'recent-session-vehicle';
-      vehicle.textContent = [session.marca, session.modelo, session.tipo_vehiculo].filter(Boolean).join(' ') || 'Vehículo';
-
-      const paymentsTitle = document.createElement('strong');
-      paymentsTitle.className = 'recent-session-payments-title';
-      paymentsTitle.textContent = `Pagos · Total ${formatCurrency(session.monto_total)}`;
-      const payments = document.createElement('ul');
-      payments.className = 'recent-session-payments';
-      session.pagos.forEach(function (payment) {
-        const paymentItem = document.createElement('li');
-        paymentItem.textContent = `${formatCurrency(payment.monto)} · ${payment.metodo_pago.replace(/_/g, ' ')} · ${formatDate(payment.fecha_hora_pago)} · ${payment.estado_transaccion}`;
-        payments.appendChild(paymentItem);
+    historySessions.forEach(function (session) {
+      const payments = Array.isArray(session.pagos) ? session.pagos : [];
+      const approvedPayments = payments.filter(function (payment) {
+        return payment.estado_transaccion === 'aprobado';
       });
-      if (!session.pagos.length) {
-        const paymentItem = document.createElement('li');
-        paymentItem.textContent = 'Sin pagos registrados';
-        payments.appendChild(paymentItem);
-      }
-      item.append(heading, vehicle, details, paymentsTitle, payments);
-
-      if (isActive) {
-        const extendButton = document.createElement('button');
-        extendButton.type = 'button';
-        extendButton.className = 'recent-session-extend';
-        extendButton.textContent = 'Extender tiempo';
-        const extendMessage = document.createElement('p');
-        extendMessage.className = 'recent-session-message muted';
-        extendMessage.setAttribute('role', 'status');
-        if (pendingPayment && pendingPayment.type === 'extension' &&
-            String(pendingPayment.sessionId) === String(session.id_sesion)) {
-          pendingPayment.statusElement = extendMessage;
+      const relevantPayments = payments.filter(function (payment) {
+        return ['aprobado', 'pendiente'].includes(payment.estado_transaccion);
+      });
+      const basePayment = payments.find(function (payment) {
+        return payment.duracion_extension_minutos === null ||
+          payment.duracion_extension_minutos === undefined;
+      }) || payments[0];
+      const statusLabel = session.estado === 'activa'
+        ? 'Activa'
+        : session.estado === 'pendiente_pago' ? 'Pendiente de pago' : 'Finalizada';
+      const row = document.createElement('tr');
+      const values = [
+        session.referencia || (basePayment && basePayment.referencia) || `#${session.id_sesion}`,
+        session.cajon || session.identificador || '—',
+        session.placas || '—',
+        `Inicio: ${formatDate(session.fecha_hora_inicio)} · Fin: ${formatDate(session.fecha_hora_salida || session.fecha_hora_vencimiento)}`,
+        relevantPayments.map(function (payment) {
+          return paymentMethodLabel(payment.metodo_pago);
+        }).filter(function (label, index, labels) {
+          return labels.indexOf(label) === index;
+        }).join(', ') || paymentMethodLabel(session.metodo_pago),
+        formatCurrency(session.monto_total !== undefined
+          ? session.monto_total
+          : approvedPayments.reduce(function (total, payment) {
+            return total + Number(payment.monto || 0);
+          }, 0)),
+        statusLabel
+      ];
+      values.forEach(function (value, index) {
+        const cell = document.createElement('td');
+        if (index === values.length - 1) {
+          const badge = document.createElement('span');
+          badge.className = `history-status${session.estado === 'activa' ? ' is-active' : session.estado === 'pendiente_pago' ? ' is-pending' : ''}`;
+          badge.textContent = value;
+          cell.appendChild(badge);
+        } else {
+          cell.textContent = value;
         }
-        extendButton.addEventListener('click', function () {
-          extendParkingSession(session.id_sesion, extendButton, extendMessage);
-        });
-        item.append(extendButton, extendMessage);
-      }
-      recentSessionsList.appendChild(item);
+        row.appendChild(cell);
+      });
+      recentSessionsList.appendChild(row);
     });
     persistTicketState();
+  }
+
+  function saveGuestRecentSession(ticket) {
+    if (ticketOwnerId !== null) {
+      return;
+    }
+    const session = ticket.session;
+    let history;
+    try {
+      history = JSON.parse(window.localStorage.getItem('spp_recent_sessions_guest') || '[]');
+      if (!Array.isArray(history)) {
+        throw new Error('El historial guardado no tiene el formato esperado.');
+      }
+      const recent = Object.assign({}, session, {
+        cajon: session.identificador || session.cajon,
+        estado: session.estado === 'vencida' ? 'vencida' : 'finalizada',
+        puede_extender: false,
+        monto_total: Number(session.monto) || 0,
+        pagos: [{
+          monto: Number(session.monto) || 0,
+          metodo_pago: session.metodo_pago || 'tarjeta_simulada',
+          fecha_hora_pago: session.fecha_hora_pago || session.fecha_hora_inicio,
+          estado_transaccion: 'aprobado',
+          referencia: session.referencia
+        }]
+      });
+      delete recent.guest_finalization_token;
+      history = history.filter(function (item) {
+        return String(item.id_sesion) !== String(session.id_sesion);
+      });
+      history.unshift(recent);
+      window.localStorage.setItem('spp_recent_sessions_guest', JSON.stringify(history));
+    } catch (error) {
+      showMessage(`No se pudo guardar el estacionamiento reciente: ${error.message}`, 'error');
+    }
+  }
+
+  function restoreAccountTickets(sessions) {
+    const previousTickets = tickets;
+    tickets = sessions.filter(function (session) {
+      return session.estado === 'activa' || session.estado === 'pendiente_pago';
+    }).map(function (session) {
+      const payments = Array.isArray(session.pagos) ? session.pagos : [];
+      const pendingPayment = payments.find(function (payment) {
+        return payment.estado_transaccion === 'pendiente';
+      });
+      if (session.estado === 'pendiente_pago' &&
+          (!pendingPayment || pendingPayment.metodo_pago !== 'efectivo_simulado')) {
+        return null;
+      }
+      const paidPayment = payments.find(function (payment) {
+        return payment.estado_transaccion === 'aprobado';
+      });
+      const payment = pendingPayment || paidPayment || {};
+      const ticketSession = Object.assign({}, session, {
+        identificador: session.cajon || session.identificador,
+        monto: Number(session.monto_total) || Number(payment.monto) || 0,
+        metodo_pago: payment.metodo_pago || session.metodo_pago,
+        referencia: payment.referencia || session.referencia
+      });
+      const previous = previousTickets.find(function (ticket) {
+        return String(ticket.session.id_sesion) === String(session.id_sesion);
+      });
+      return {
+        session: ticketSession,
+        paymentLabel: paymentMethodLabel(ticketSession.metodo_pago),
+        pendingPayment: session.estado === 'pendiente_pago'
+          ? {
+            type: 'session',
+            session: ticketSession,
+            payment: Object.assign({}, pendingPayment, {
+              fecha_hora_expiracion: session.fecha_hora_vencimiento
+            })
+          }
+          : previous && previous.pendingPayment && previous.pendingPayment.type === 'extension'
+            ? previous.pendingPayment
+            : null
+      };
+    }).filter(Boolean);
+    const selected = getTicket(activeSessionId) || tickets[0] || null;
+    selectTicket(selected);
+    persistTicketState();
+    renderTickets();
   }
 
   async function loadDriverAccountData() {
@@ -797,13 +1220,38 @@
     if (!user) {
       savedVehicles = [];
       fillSavedVehicleOptions();
-      recentSessions.hidden = true;
-      recentSessionsList.replaceChildren();
-      setStatusMessage(recentSessionsMessage, '', '');
+      try {
+        const guestHistory = JSON.parse(window.localStorage.getItem('spp_recent_sessions_guest') || '[]');
+        if (!Array.isArray(guestHistory)) {
+          throw new Error('El historial guardado no tiene el formato esperado.');
+        }
+        const sessionsById = new Map(guestHistory.map(function (session) {
+          return [String(session.id_sesion), session];
+        }));
+        tickets.forEach(function (ticket) {
+          const session = ticket.session;
+          const pending = ticket.pendingPayment && ticket.pendingPayment.type === 'session';
+          const payment = pending ? ticket.pendingPayment.payment : session;
+          sessionsById.set(String(session.id_sesion), Object.assign({}, session, {
+            cajon: session.identificador || session.cajon,
+            monto_total: pending ? 0 : Number(session.monto || session.monto_total) || 0,
+            pagos: [{
+              monto: Number(payment.monto) || 0,
+              metodo_pago: payment.metodo_pago || session.metodo_pago || 'tarjeta_simulada',
+              estado_transaccion: pending ? 'pendiente' : 'aprobado',
+              fecha_hora_pago: payment.fecha_hora_pago || null,
+              referencia: payment.referencia || session.referencia
+            }]
+          }));
+        });
+        renderRecentSessions(Array.from(sessionsById.values()));
+      } catch (error) {
+        setStatusMessage(recentSessionsMessage, `No se pudo cargar tu historial: ${error.message}`, 'error');
+      }
       return;
     }
 
-    recentSessions.hidden = false;
+    recentSessionsList.replaceChildren();
     setStatusMessage(recentSessionsMessage, 'Cargando tus estacionamientos…', 'info');
     try {
       const results = await Promise.all([
@@ -813,9 +1261,38 @@
       if (!currentDriver() || currentDriver().id !== user.id) {
         return;
       }
+      const legacyCardPendingSessions = results[1].filter(function (session) {
+        return session.estado === 'pendiente_pago' &&
+          Array.isArray(session.pagos) &&
+          session.pagos.some(function (payment) {
+            return payment.estado_transaccion === 'pendiente' &&
+              payment.metodo_pago !== 'efectivo_simulado';
+          });
+      });
+      const cancellationResults = await Promise.all(legacyCardPendingSessions.map(async function (session) {
+        try {
+          await api.cancelPendingSession(session.id_sesion, null);
+          return null;
+        } catch (error) {
+          return error;
+        }
+      }));
+      const cancellationError = cancellationResults.find(Boolean);
+      if (cancellationError) {
+        showMessage(`No se pudo liberar una ficha de tarjeta antigua: ${cancellationError.message}`, 'error');
+      }
+      const accountSessions = results[1].filter(function (session) {
+        return session.estado !== 'pendiente_pago' ||
+          !Array.isArray(session.pagos) ||
+          !session.pagos.some(function (payment) {
+            return payment.estado_transaccion === 'pendiente' &&
+              payment.metodo_pago !== 'efectivo_simulado';
+          });
+      });
       savedVehicles = results[0];
       fillSavedVehicleOptions();
-      renderRecentSessions(results[1]);
+      restoreAccountTickets(accountSessions);
+      renderRecentSessions(accountSessions);
     } catch (error) {
       setStatusMessage(recentSessionsMessage, `No se pudo cargar tu historial: ${error.message}`, 'error');
     }
@@ -827,11 +1304,8 @@
     }
     activePaymentLabel = paymentMethodLabel(session.metodo_pago);
     activeSessionData = Object.assign({}, activeSessionData || {}, session);
-    document.getElementById('receipt-end').textContent = formatDate(session.fecha_hora_vencimiento);
-    document.getElementById('receipt-amount').textContent = formatCurrency(session.monto_total);
-    document.getElementById('receipt-payment').textContent =
-      `${activePaymentLabel} · ${Number(session.duracion_minutos) / 60} h`;
     updateCountdown(session.fecha_hora_vencimiento);
+    renderTickets();
     persistTicketState();
   }
 
@@ -885,7 +1359,6 @@
     simulateCashPaymentButton.disabled = false;
     setStatusMessage(cashPaymentMessage, '', '');
     cashPaymentModal.hidden = false;
-    receipt.hidden = true;
     updateDriverLayout();
     startCashExpiryCountdown(payment.fecha_hora_expiracion);
     document.getElementById('close-cash-payment').focus();
@@ -920,11 +1393,19 @@
     }
     if (expiredPayment && expiredPayment.type === 'session') {
       submitButton.textContent = 'Continuar al pago';
-      form.reset();
+      tickets = tickets.filter(function (ticket) {
+        return String(ticket.session.id_sesion) !== String(expiredPayment.session.id_sesion);
+      });
+      if (tickets.length) {
+        selectTicket(tickets[0]);
+      } else {
+        selectTicket(null);
+      }
       showMessage('El pago venció y la reserva se liberará automáticamente.', 'error');
       loadStalls(false).catch(function (error) {
         showMessage(`El pago venció, pero no se pudo actualizar la lista de cajones: ${error.message}`, 'error');
       });
+      renderTickets();
     } else if (expiredPayment && expiredPayment.statusElement) {
       setStatusMessage(expiredPayment.statusElement, 'La ficha de pago venció. Inicia una nueva solicitud de extensión.', 'error');
       showMessage('La ficha de pago venció. No se agregó tiempo a la sesión.', 'error');
@@ -940,9 +1421,6 @@
       window.clearInterval(cashPaymentTimer);
       cashPaymentTimer = null;
     }
-    if (pendingPayment && pendingPayment.type === 'session') {
-      submitButton.textContent = 'Continuar pago pendiente';
-    }
     if (pendingPayment) {
       if (pendingPayment.statusElement) {
         setStatusMessage(pendingPayment.statusElement, 'El pago sigue pendiente; se agregará el tiempo cuando lo confirmes.', 'info');
@@ -957,8 +1435,10 @@
   function closeCardPayment() {
     cardPaymentModal.hidden = true;
     resetCardForm();
-    if (pendingPayment && pendingPayment.type === 'session') {
-      submitButton.textContent = 'Continuar pago pendiente';
+    if (cardSessionDraft) {
+      cardSessionDraft = null;
+      showMessage('No se creó ningún estacionamiento. Puedes volver a validar y continuar al pago.', 'info');
+      return;
     }
     if (pendingPayment) {
       if (pendingPayment.statusElement) {
@@ -969,11 +1449,15 @@
   }
 
   async function confirmPendingPayment(source) {
-    if (!pendingPayment || isConfirmingPayment) {
+    const newSessionDraft = source === 'card' ? cardSessionDraft : null;
+    if ((!pendingPayment && !newSessionDraft) || isConfirmingPayment) {
       return;
     }
-    const expiresAt = new Date(pendingPayment.payment.fecha_hora_expiracion).getTime();
-    if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    const currentPayment = !newSessionDraft && pendingPayment && pendingPayment.payment;
+    const expiresAt = currentPayment
+      ? new Date(currentPayment.fecha_hora_expiracion).getTime()
+      : NaN;
+    if (currentPayment && Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
       expirePendingPayment();
       return;
     }
@@ -983,51 +1467,67 @@
     closeCashPaymentButton.disabled = true;
     cancelCardPaymentButton.disabled = true;
     const isCardPayment = source === 'card';
-    const statusElement = isCardPayment ? cardPaymentMessage : cashPaymentMessage;
+    const statusElement = isCardPayment
+      ? cardPaymentMessage
+      : pendingPayment.statusElement || cashPaymentMessage;
     try {
       if (isCardPayment) {
-        setStatusMessage(statusElement, 'Procesando pago con el banco…', 'info');
-        await new Promise(function (resolve) {
-          window.setTimeout(resolve, 1500);
-        });
-        const cardExpiry = new Date(pendingPayment.payment.fecha_hora_expiracion).getTime();
-        if (Number.isFinite(cardExpiry) && cardExpiry <= Date.now()) {
-          expirePendingPayment();
-          return;
-        }
-        resetCardForm();
+        setStatusMessage(statusElement, 'Confirmando el pago y activando tu estacionamiento…', 'info');
       } else {
         setStatusMessage(statusElement, 'Confirmando el pago recibido en tienda…', 'info');
       }
 
-      const operation = pendingPayment;
-      const operationStorageKey = ticketStorageKey;
-      const operationOwnerId = ticketOwnerId;
-      const priorSession = activeSessionData;
-      const result = operation.type === 'session'
-        ? await api.confirmSessionPayment(operation.session.id_sesion, operation.session.guest_finalization_token)
-        : await api.confirmExtensionPayment(operation.sessionId, operation.payment.id_pago);
-      if (operation.type === 'session') {
-        result.guest_finalization_token = operation.session.guest_finalization_token;
+      const operation = newSessionDraft
+        ? Object.assign({ type: 'new-session' }, newSessionDraft)
+        : pendingPayment;
+      const operationStorageKey = operation.storageKey || ticketStorageKey;
+      let session = operation.session || null;
+      let result;
+      if (operation.type === 'new-session') {
+        session = await api.createSession(operation.sessionData);
+        result = session;
+        cardSessionDraft = null;
+        if (ticketStorageKey !== operationStorageKey) {
+          persistTicketForIdentity(operationStorageKey, operation.ownerId, {
+            session: session,
+            paymentLabel: paymentMethodLabel(session.metodo_pago),
+            pendingPayment: null
+          });
+          cardPaymentModal.hidden = true;
+          return;
+        }
+      } else if (operation.type === 'session') {
+        result = await api.confirmSessionPayment(
+          operation.session.id_sesion,
+          operation.session.guest_finalization_token
+        );
+      } else {
+        result = await api.confirmExtensionPayment(operation.sessionId, operation.payment.id_pago);
+      }
+      if (operation.type === 'session' || operation.type === 'new-session') {
+        result.guest_finalization_token = session.guest_finalization_token;
+        result.referencia = result.referencia || session.referencia;
       }
       if (ticketStorageKey !== operationStorageKey) {
-        const completedSession = operation.type === 'session'
-          ? result
-          : Object.assign({}, priorSession || {}, result);
-        persistTicketSnapshot(
-          operationStorageKey,
-          operationOwnerId,
-          completedSession,
-          paymentMethodLabel(result.metodo_pago),
-          null
-        );
+        if (operation.type === 'new-session') {
+          persistTicketForIdentity(operationStorageKey, operation.ownerId, {
+            session: result,
+            paymentLabel: paymentMethodLabel(result.metodo_pago),
+            pendingPayment: null
+          });
+        }
         return;
       }
-      if (operation.type === 'session') {
+      if (operation.type === 'session' || operation.type === 'new-session') {
+        const selectedTicket = getTicket(session.id_sesion);
+        if (selectedTicket) {
+          selectTicket(selectedTicket);
+        }
         const paymentSelect = document.getElementById('payment-method');
         const paymentLabel = paymentMethodLabel(result.metodo_pago);
-        showReceipt(result, paymentLabel, Number(result.duracion_minutos) / 60);
+        showReceipt(result, paymentLabel);
         form.reset();
+        resetCardForm();
         submitButton.textContent = 'Continuar al pago';
         showMessage('Pago confirmado. Tu sesión y ticket están activos.', 'success');
         paymentSelect.value = result.metodo_pago;
@@ -1044,18 +1544,22 @@
       }
 
       pendingPayment = null;
+      cardSessionDraft = null;
       extensionPaymentModal.hidden = true;
       cashPaymentModal.hidden = true;
       cardPaymentModal.hidden = true;
-      receipt.hidden = !activeSessionData;
       updateDriverLayout();
       if (cashPaymentTimer !== null) {
         window.clearInterval(cashPaymentTimer);
         cashPaymentTimer = null;
       }
       persistTicketState();
+      renderTickets();
       await Promise.all([loadStalls(false), loadDriverAccountData()]);
     } catch (error) {
+      if (newSessionDraft && ticketStorageKey !== newSessionDraft.storageKey) {
+        return;
+      }
       setStatusMessage(statusElement, error.message, 'error');
       simulateCashPaymentButton.disabled = !isCardPayment &&
         pendingPayment &&
@@ -1111,59 +1615,31 @@
   }
 
   function updateCountdown(expiresAt) {
-    const caption = document.querySelector('.ticket-caption');
-    const status = document.querySelector('.ticket-status');
-    if (countdownTimer) {
-      window.clearInterval(countdownTimer);
-    }
-
-    function render() {
-      const remainingSeconds = Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000));
-      if (!Number.isFinite(remainingSeconds)) {
-        caption.textContent = 'Sesión activa';
-        return;
-      }
-      const hours = Math.floor(remainingSeconds / 3600);
-      const minutes = Math.floor((remainingSeconds % 3600) / 60);
-      const seconds = remainingSeconds % 60;
-      caption.textContent = remainingSeconds
-        ? `Tiempo restante: ${hours} h ${minutes} min ${seconds} s`
-        : 'El tiempo de estacionamiento ha vencido.';
-      if (status) {
-        status.textContent = remainingSeconds ? 'Sesión activa' : 'Sesión vencida';
-      }
-    }
-
-    render();
-    countdownTimer = window.setInterval(render, 1000);
+    updateTicketTimers();
   }
 
-  function showReceipt(session, paymentLabel, durationHours) {
+  function showReceipt(session, paymentLabel) {
+    pendingPayment = null;
     activeSessionData = session;
     activeSessionId = session.id_sesion;
-    activeSessionStall = session.identificador;
+    activeSessionStall = session.identificador || session.cajon || '';
     activeSessionFinalizationToken = session.guest_finalization_token || null;
     activePaymentLabel = paymentLabel.split(' · ')[0];
     activeSessionCanExtend = Boolean(currentDriver());
-    document.getElementById('extend-button').hidden = !activeSessionCanExtend;
-    setStatusMessage(
-      document.getElementById('extend-message'),
-      activeSessionCanExtend
-        ? 'Elige tiempo adicional y paga antes de ampliar tu sesión.'
-        : 'Inicia sesión antes de estacionarte para guardar y extender esta sesión.',
-      'info'
-    );
-    document.getElementById('receipt-stall').textContent =
-      `#${session.id_sesion} · ${session.identificador}`;
-    document.getElementById('receipt-plates').textContent = session.placas;
-    document.getElementById('receipt-payment').textContent =
-      `${paymentLabel} · ${durationHours} h`;
-    document.getElementById('receipt-start').textContent = formatDate(session.fecha_hora_inicio);
-    document.getElementById('receipt-end').textContent = formatDate(session.fecha_hora_vencimiento);
-    document.getElementById('receipt-amount').textContent = formatCurrency(session.monto);
-    receipt.hidden = false;
+    const ticket = getTicket(session.id_sesion);
+    if (ticket) {
+      ticket.session = session;
+      ticket.paymentLabel = activePaymentLabel;
+    } else {
+      tickets.unshift({
+        session: session,
+        paymentLabel: activePaymentLabel,
+        pendingPayment: null
+      });
+    }
     updateDriverLayout();
     updateCountdown(session.fecha_hora_vencimiento);
+    renderTickets();
     persistTicketState();
   }
 
@@ -1198,15 +1674,21 @@
     const sessionId = activeSessionId;
     const stallIdentifier = activeSessionStall;
     const operationStorageKey = ticketStorageKey;
+    const finishingTicket = getTicket(sessionId);
     isFinalizingSession = true;
     cancelFinishSessionButton.disabled = true;
     confirmFinishSessionButton.disabled = true;
     setStatusMessage(finishSessionMessage, 'Finalizando la sesión…', 'info');
 
     try {
-      await api.finalizeSession(sessionId, activeSessionFinalizationToken);
+      const finalizedSession = await api.finalizeSession(sessionId, activeSessionFinalizationToken);
       if (ticketStorageKey !== operationStorageKey) {
         return;
+      }
+      if (finishingTicket) {
+        finishingTicket.session.estado = finalizedSession.estado;
+        finishingTicket.session.fecha_hora_salida = finalizedSession.fecha_hora_salida;
+        saveGuestRecentSession(finishingTicket);
       }
       closeFinishSessionModal(false);
       if (countdownTimer !== null) {
@@ -1228,8 +1710,11 @@
           cashPaymentTimer = null;
         }
       }
-      receipt.hidden = true;
-      updateDriverLayout();
+      tickets = tickets.filter(function (ticket) {
+        return String(ticket.session.id_sesion) !== String(sessionId);
+      });
+      selectTicket(tickets[0] || null);
+      renderTickets();
       persistTicketState();
       showMessage(`Sesión finalizada. El cajón ${stallIdentifier} quedó liberado.`, 'success');
       plateInput.focus();
@@ -1258,6 +1743,87 @@
     isFinalizingSession = false;
     cancelFinishSessionButton.disabled = false;
     confirmFinishSessionButton.disabled = false;
+  }
+
+  async function cancelPendingTicket(ticket, button, quiet) {
+    if (!ticket || !ticket.pendingPayment || ticket.pendingPayment.type !== 'session') {
+      return false;
+    }
+    const operationStorageKey = ticketStorageKey;
+    if (button) {
+      button.disabled = true;
+    }
+    try {
+      await api.cancelPendingSession(
+        ticket.session.id_sesion,
+        ticket.session.guest_finalization_token
+      );
+    } catch (error) {
+      if (ticketStorageKey !== operationStorageKey) {
+        return false;
+      }
+      if (button) {
+        button.disabled = false;
+      }
+      showMessage(`No se pudo cancelar la ficha: ${error.message}`, 'error');
+      return false;
+    }
+    if (ticketStorageKey !== operationStorageKey) {
+      return false;
+    }
+    if (pendingPayment && pendingPayment.type === 'session' &&
+        String(pendingPayment.session.id_sesion) === String(ticket.session.id_sesion)) {
+      pendingPayment = null;
+      submitButton.textContent = 'Continuar al pago';
+      cashPaymentModal.hidden = true;
+      if (cashPaymentTimer !== null) {
+        window.clearInterval(cashPaymentTimer);
+        cashPaymentTimer = null;
+      }
+    }
+    tickets = tickets.filter(function (item) {
+      return String(item.session.id_sesion) !== String(ticket.session.id_sesion);
+    });
+    selectTicket(tickets[0] || null);
+    renderTickets();
+    persistTicketState();
+    if (!quiet) {
+      showMessage(`La ficha del cajón ${ticket.session.identificador || ticket.session.cajon} fue cancelada.`, 'success');
+    }
+    try {
+      await Promise.all([loadStalls(false), loadDriverAccountData()]);
+    } catch (error) {
+      showMessage(`La ficha se canceló, pero no se pudieron actualizar los datos: ${error.message}`, 'error');
+    }
+    return true;
+  }
+
+  function handleTicketAction(event) {
+    const button = event.target.closest('[data-ticket-action]');
+    if (!button) {
+      return;
+    }
+    const ticket = getTicket(button.dataset.sessionId);
+    if (!ticket) {
+      return;
+    }
+    selectTicket(ticket);
+    if (button.dataset.ticketAction === 'pay') {
+      const actionMessage = button.parentElement.querySelector('.ticket-action-message');
+      ticket.pendingPayment.statusElement = actionMessage;
+      if (ticket.pendingPayment.payment.metodo_pago === 'efectivo_simulado') {
+        confirmPendingPayment('cash');
+      } else {
+        openPendingPayment();
+      }
+    } else if (button.dataset.ticketAction === 'cancel') {
+      cancelPendingTicket(ticket, button);
+    } else if (button.dataset.ticketAction === 'extend') {
+      const status = button.parentElement.querySelector('.ticket-action-message');
+      extendParkingSession(ticket.session.id_sesion, button, status);
+    } else if (button.dataset.ticketAction === 'finish') {
+      openFinishSessionModal();
+    }
   }
 
   savedVehicleSelect.addEventListener('change', function () {
@@ -1331,6 +1897,8 @@
     }
   });
   document.getElementById('card-holder').addEventListener('input', function () {
+    const holder = document.getElementById('card-holder');
+    holder.value = holder.value.replace(/[^A-Za-zÁÉÍÓÚáéíóúÑñÜü\s]/g, '');
     updateCardVisual();
     validateCardPayment(false);
   });
@@ -1361,7 +1929,7 @@
       }
       return;
     }
-    if (!pendingPayment) {
+    if (!pendingPayment && !cardSessionDraft) {
       setStatusMessage(cardPaymentMessage, 'No hay un pago pendiente por confirmar.', 'error');
       return;
     }
@@ -1422,10 +1990,6 @@
 
   form.addEventListener('submit', async function (event) {
     event.preventDefault();
-    if (pendingPayment && pendingPayment.type === 'session') {
-      openPendingPayment();
-      return;
-    }
     if (!validateParkingForm(true)) {
       showMessage('Corrige los campos marcados antes de continuar.', 'error');
       return;
@@ -1434,34 +1998,90 @@
     const makeModel = makeModelInput.value.trim().replace(/\s+/g, ' ').split(' ');
     const paymentSelect = document.getElementById('payment-method');
     const durationHours = Number(hoursSelect.value);
-    submitButton.disabled = true;
-    showMessage('Reservando el cajón mientras preparas el pago…', 'info');
+    const operationStorageKey = ticketStorageKey;
+    const operationOwnerId = ticketOwnerId;
+    const sessionData = {
+      identificador: stall.identificador,
+      placas: plateInput.value,
+      marca: makeModel[0] || '',
+      modelo: makeModel.slice(1).join(' ') || null,
+      tipo_vehiculo: document.getElementById('vehicle-type').value,
+      horas: durationHours,
+      metodo_pago: paymentSelect.value
+    };
+    const user = window.SanPedroAuth && window.SanPedroAuth.getSession();
+    if (user && window.SanPedroAuth.normalizeRole(user.rol) === 'conductor') {
+      sessionData.id_usuario = user.id;
+    }
 
-    try {
-      const sessionData = {
-        identificador: stall.identificador,
-        placas: plateInput.value,
-        marca: makeModel[0] || '',
-        modelo: makeModel.slice(1).join(' ') || null,
-        tipo_vehiculo: document.getElementById('vehicle-type').value,
-        horas: durationHours,
-        metodo_pago: paymentSelect.value
-      };
-      const user = window.SanPedroAuth && window.SanPedroAuth.getSession();
-      if (user && window.SanPedroAuth.normalizeRole(user.rol) === 'conductor') {
-        sessionData.id_usuario = user.id;
+    const pendingCashTickets = tickets.filter(function (ticket) {
+      return ticket.pendingPayment &&
+        ticket.pendingPayment.type === 'session' &&
+        ticket.pendingPayment.payment.metodo_pago === 'efectivo_simulado';
+    });
+    if (pendingCashTickets.length) {
+      const stallNames = pendingCashTickets.map(function (ticket) {
+        return ticket.session.identificador || ticket.session.cajon || '—';
+      });
+      const shouldReplace = window.confirm(pendingCashTickets.length === 1
+        ? `Tienes una ficha de pago en efectivo pendiente sin pagar (Cajón ${stallNames[0]}). Si continúas, se cancelará esa ficha pendiente y perderás la reserva anterior. ¿Deseas continuar?`
+        : `Tienes ${pendingCashTickets.length} fichas de pago en efectivo pendientes sin pagar (Cajones ${stallNames.join(', ')}). Si continúas, se cancelarán esas fichas y perderás las reservas anteriores. ¿Deseas continuar?`);
+      if (!shouldReplace) {
+        return;
       }
-      const session = await api.createSession(sessionData);
-      pendingPayment = {
-        type: 'session',
-        session: session,
-        payment: session
+      submitButton.disabled = true;
+      let allCancelled = true;
+      for (let index = 0; index < pendingCashTickets.length; index += 1) {
+        const ticket = getTicket(pendingCashTickets[index].session.id_sesion) ||
+          pendingCashTickets[index];
+        const wasCancelled = await cancelPendingTicket(ticket, null, true);
+        if (!wasCancelled) {
+          allCancelled = false;
+          break;
+        }
+      }
+      submitButton.disabled = false;
+      if (!allCancelled) {
+        return;
+      }
+    }
+
+    if (paymentSelect.value === 'tarjeta_simulada') {
+      cardSessionDraft = {
+        sessionData: sessionData,
+        storageKey: operationStorageKey,
+        ownerId: operationOwnerId
       };
+      showMessage('Completa los datos de tu tarjeta para registrar el estacionamiento.', 'info');
+      openCardPayment();
+      return;
+    }
+
+    submitButton.disabled = true;
+    showMessage('Generando la ficha de pago en tienda…', 'info');
+    try {
+      const session = await api.createSession(sessionData);
+      const newTicket = {
+        session: session,
+        paymentLabel: paymentMethodLabel(session.metodo_pago),
+        pendingPayment: {
+          type: 'session',
+          session: session,
+          payment: session
+        }
+      };
+      if (ticketStorageKey !== operationStorageKey) {
+        persistTicketForIdentity(operationStorageKey, operationOwnerId, newTicket);
+        return;
+      }
+      pendingPayment = newTicket.pendingPayment;
+      tickets.unshift(newTicket);
+      selectTicket(tickets[0]);
       persistTicketState();
-      submitButton.textContent = 'Continuar pago pendiente';
-      showMessage('Cajón reservado temporalmente. Confirma el pago dentro de los próximos 15 minutos.', 'info');
-      await loadStalls(false);
+      renderTickets();
+      showMessage('Ficha generada. Realiza el pago en tienda dentro de los próximos 15 minutos.', 'info');
       openPendingPayment();
+      await loadStalls(false);
     } catch (error) {
       if (error.message.indexOf('Esta placa ya tiene una sesión activa en el cajón ') === 0) {
         setFieldError(plateInput, error.message, true);
@@ -1472,9 +2092,33 @@
     }
   });
 
-  const extendButton = document.getElementById('extend-button');
-  const extendMessage = document.getElementById('extend-message');
-  finalizeSessionButton.addEventListener('click', openFinishSessionModal);
+  receipt.addEventListener('click', handleTicketAction);
+  ticketManagement.addEventListener('click', function (event) {
+    if (event.target.closest('[data-ticket-action]')) {
+      handleTicketAction(event);
+    }
+  });
+  ticketTabs.forEach(function (tab, index) {
+    tab.addEventListener('click', function () {
+      activateTicketTab(tab, false);
+    });
+    tab.addEventListener('keydown', function (event) {
+      let nextIndex = index;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        nextIndex = (index + 1) % ticketTabs.length;
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        nextIndex = (index - 1 + ticketTabs.length) % ticketTabs.length;
+      } else if (event.key === 'Home') {
+        nextIndex = 0;
+      } else if (event.key === 'End') {
+        nextIndex = ticketTabs.length - 1;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      activateTicketTab(ticketTabs[nextIndex], true);
+    });
+  });
   cancelFinishSessionButton.addEventListener('click', function () {
     closeFinishSessionModal(true);
   });
@@ -1488,13 +2132,6 @@
     if (event.key === 'Escape' && !finishSessionModal.hidden) {
       closeFinishSessionModal(true);
     }
-  });
-  extendButton.addEventListener('click', function () {
-    if (!activeSessionId || !activeSessionCanExtend) {
-      setStatusMessage(extendMessage, 'Las extensiones requieren que inicies sesión antes de crear el estacionamiento.', 'error');
-      return;
-    }
-    extendParkingSession(activeSessionId, extendButton, extendMessage);
   });
   switchTicketIdentity();
   loadDriverAccountData();
