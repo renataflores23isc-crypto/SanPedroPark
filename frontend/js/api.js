@@ -14,7 +14,9 @@
     }
 
     if (!response.ok) {
-      throw new Error(payload && payload.error ? payload.error : `Error HTTP ${response.status}`);
+      const error = new Error(payload && payload.error ? payload.error : `Error HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
 
     return payload;
@@ -31,6 +33,14 @@
   function put(path, data) {
     return request(path, {
       method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+  }
+
+  function patch(path, data) {
+    return request(path, {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     });
@@ -55,11 +65,40 @@
     getAdminRecords: function () {
       return request('/admin/registros');
     },
+    getIncidents: function () {
+      return request('/incidencias');
+    },
+    getInspectorIncidents: function () {
+      return request('/inspector/incidencias');
+    },
+    assignIncident: function (id, inspectorId) {
+      return patch(`/incidencias/${encodeURIComponent(id)}/asignar`, {
+        id_inspector_asignado: inspectorId
+      });
+    },
+    resolveIncident: function (id, resolutionNotes) {
+      return patch(`/incidencias/${encodeURIComponent(id)}/resolver`, {
+        resolucion_notas: resolutionNotes
+      });
+    },
+    getAdminInspectors: function () {
+      return request('/admin/inspectores');
+    },
+    createAdminInspector: function (data) {
+      return post('/admin/inspectores', data);
+    },
     createSession: function (data) {
       return post('/sesiones', data);
     },
-    finalizeSession: function (id) {
-      return put(`/sesiones/${encodeURIComponent(id)}/finalizar`, {});
+    confirmSessionPayment: function (id, guestFinalizationToken) {
+      return post(`/sesiones/${encodeURIComponent(id)}/confirmar-pago`, {
+        guest_finalization_token: guestFinalizationToken
+      });
+    },
+    finalizeSession: function (id, guestFinalizationToken) {
+      return put(`/sesiones/${encodeURIComponent(id)}/finalizar`, {
+        guest_finalization_token: guestFinalizationToken
+      });
     },
     getUserVehicles: function (id) {
       return request(`/vehiculos/usuario/${encodeURIComponent(id)}`);
@@ -67,14 +106,30 @@
     getUserSessions: function (id) {
       return request(`/sesiones/usuario/${encodeURIComponent(id)}`);
     },
+    getSession: function (id, guestFinalizationToken) {
+      return request(`/sesiones/${encodeURIComponent(id)}`, guestFinalizationToken
+        ? { headers: { 'X-Guest-Finalization-Token': guestFinalizationToken } }
+        : undefined);
+    },
+    cancelPendingSession: function (id, guestFinalizationToken) {
+      return post(`/sesiones/${encodeURIComponent(id)}/cancelar-pendiente`, {
+        guest_finalization_token: guestFinalizationToken
+      });
+    },
     quoteSessionExtension: function (id, durationMinutes) {
       return post(`/sesiones/${encodeURIComponent(id)}/extender/cotizar`, {
         duracion_minutos: durationMinutes
       });
     },
-    extendSession: function (id, durationMinutes) {
+    createExtensionPayment: function (id, durationMinutes, paymentMethod) {
       return post(`/sesiones/${encodeURIComponent(id)}/extender`, {
-        duracion_minutos: durationMinutes
+        duracion_minutos: durationMinutes,
+        metodo_pago: paymentMethod
+      });
+    },
+    confirmExtensionPayment: function (id, paymentId) {
+      return post(`/sesiones/${encodeURIComponent(id)}/extender/confirmar-pago`, {
+        id_pago: paymentId
       });
     },
     createIncident: function (data) {

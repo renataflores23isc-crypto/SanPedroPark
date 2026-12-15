@@ -18,9 +18,10 @@ const defaultRoleAccounts = [
 
 async function seedRoleAccounts() {
   for (const account of defaultRoleAccounts) {
+    const email = account.correo.trim().toLowerCase();
     const [existingUsers] = await pool.execute(
-      'SELECT id_usuario FROM usuario WHERE correo = ? LIMIT 1',
-      [account.correo]
+      'SELECT id_usuario FROM usuario WHERE LOWER(TRIM(correo)) = ? LIMIT 1',
+      [email]
     );
     if (existingUsers.length > 0) {
       continue;
@@ -31,7 +32,7 @@ async function seedRoleAccounts() {
       await pool.execute(
         `INSERT INTO usuario (nombre, correo, contrasena_hash, rol, estado)
          VALUES (?, ?, ?, ?, 'activo')`,
-        [account.nombre, account.correo, passwordHash, account.rol]
+        [account.nombre, email, passwordHash, account.rol]
       );
       console.log(`Cuenta de prueba creada para el rol ${account.rol}.`);
     } catch (error) {

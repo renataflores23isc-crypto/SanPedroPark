@@ -132,13 +132,16 @@ CREATE TABLE sesion (
     fecha_hora_inicio DATETIME NOT NULL,
     duracion_minutos INT NOT NULL,
     fecha_hora_vencimiento DATETIME NOT NULL,
+    fecha_hora_salida DATETIME NULL,
+    finalizacion_token_hash CHAR(64) NULL,
 
     estado ENUM(
         'pendiente_pago',
         'activa',
         'proximo_a_vencer',
         'vencida',
-        'cancelada'
+        'cancelada',
+        'finalizada'
     ) DEFAULT 'pendiente_pago',
 
     fecha_creacion TIMESTAMP
@@ -184,7 +187,8 @@ CREATE TABLE pago (
     metodo_pago ENUM(
         'tarjeta_simulada',
         'transferencia_simulada',
-        'saldo_simulado'
+        'saldo_simulado',
+        'efectivo_simulado'
     ) DEFAULT 'tarjeta_simulada',
 
     estado_transaccion ENUM(
@@ -194,6 +198,8 @@ CREATE TABLE pago (
     ) DEFAULT 'pendiente',
 
     fecha_hora_pago DATETIME,
+    fecha_hora_creacion TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    duracion_extension_minutos INT NULL,
     referencia VARCHAR(60),
 
     FOREIGN KEY (id_sesion)
@@ -217,6 +223,7 @@ CREATE TABLE incidencia (
 
     id_cajon INT NOT NULL,
     id_inspector INT NOT NULL,
+    id_inspector_asignado INT NULL,
 
     tipo ENUM(
         'ocupacion_sin_pago',
@@ -230,10 +237,13 @@ CREATE TABLE incidencia (
         DEFAULT CURRENT_TIMESTAMP,
 
     estado ENUM(
-        'registrada',
-        'revisada',
-        'cerrada'
-    ) DEFAULT 'registrada',
+        'abierta',
+        'en_proceso',
+        'resuelta'
+    ) NOT NULL DEFAULT 'abierta',
+
+    resolucion_notas TEXT NULL,
+    fecha_resolucion DATETIME NULL,
 
     FOREIGN KEY (id_cajon)
         REFERENCES cajon(id_cajon)
@@ -245,8 +255,18 @@ CREATE TABLE incidencia (
         ON UPDATE CASCADE
         ON DELETE RESTRICT,
 
+    FOREIGN KEY (id_inspector_asignado)
+        REFERENCES usuario(id_usuario)
+        ON UPDATE CASCADE
+        ON DELETE SET NULL,
+
     INDEX idx_incidencia_fecha (
         fecha_hora
+    ),
+
+    INDEX idx_incidencia_asignado_estado (
+        id_inspector_asignado,
+        estado
     )
 );
 

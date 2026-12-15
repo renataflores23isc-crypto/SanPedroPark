@@ -8,9 +8,7 @@
 
 El sistema organiza sus operaciones en tres perfiles de usuario con control de acceso basado en roles (RBAC):
 
-* **Conductor (Público / Registrado):** Consulta cajones disponibles, escanea códigos QR mediante la cámara del dispositivo, registra los datos de su vehículo, simula el pago por tiempo de estancia, obtiene un ticket digital y puede ampliar su tiempo o consultar su historial.
-* **Inspector:** Monitorea en tiempo real el estado operativo de los cajones (*Disponible*, *Activo*, *Por vencer*, *Vencido / Sin pago*), registra incidencias en vía pública y envía reportes de atención sobre incidencias asignadas.
-* **Administrador:** Visualiza indicadores generales (sesiones vigentes, ingresos simulados, incidencias), configura la tarifa por hora vigente, administra cajones (CRUD) y asigna incidencias a los inspectores.
+1. Inicia MySQL en XAMPP. En phpMyAdmin importa `database/san_pedro_park.sql` para crear el esquema y los datos iniciales. En bases existentes, ejecuta una sola vez `database/finalizar_sesion_migration.sql` si aún no incluyen finalización manual y `database/pagos_pendientes_migration.sql` para habilitar efectivo y pagos de extensión pendientes.
 
 > **Nota de alcance:** Este sistema corresponde a un prototipo funcional de demostración. Los métodos de pago son simulados y no procesan transacciones bancarias reales.
 
